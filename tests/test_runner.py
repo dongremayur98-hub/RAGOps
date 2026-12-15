@@ -173,6 +173,7 @@ def test_answers_run_records_answer_metrics_and_cost(indexed_service, dataset, t
     assert outcome.summary["cost_usd"]["answers"] == pytest.approx(0.0002)  # 2 answered x FakeLLM
     rows = [json.loads(line) for line in (outcome.folder / "items.jsonl").read_text().splitlines()]
     assert rows[0]["sentences"][0]["source_ids"] == ["S1"]
+    assert rows[0]["sources"][0]["source_id"] == "S1"  # the context, for human labeling
 
 
 def test_judged_run_scores_answers_and_reuses_cached_verdicts(indexed_service, dataset, tmp_path):

@@ -48,6 +48,7 @@ from ragops.evaluation.retrieval_metrics import (
     mean,
 )
 from ragops.evaluation.runs import describe_run, indexed_filenames
+from ragops.generation.prompts import source_id
 from ragops.providers.gemini import UsageLimitError
 from ragops.service import RagService
 
@@ -217,6 +218,18 @@ def evaluate_item(
                     for sentence in answer.sentences
                 ],
                 "cited_chunk_ids": [citation.chunk_id for citation in answer.citations],
+                # The context the model saw, for human labeling (M2.4). Document text: this
+                # is why items.jsonl is ignored by git.
+                "sources": [
+                    {
+                        "source_id": source_id(position),
+                        "chunk_id": chunk.chunk_id,
+                        "filename": chunk.filename,
+                        "page_number": chunk.page_number,
+                        "text": chunk.text,
+                    }
+                    for position, chunk in enumerate(answer.sources)
+                ],
                 "citations_valid": citations_are_valid(answer) if answer.answer_found else None,
                 "citation_problems": answer.citation_problems,
                 "top_similarity": top_similarity,
