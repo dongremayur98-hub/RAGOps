@@ -15,12 +15,23 @@ from alembic.config import Config
 from alembic.runtime.migration import MigrationContext
 from alembic.script import ScriptDirectory
 from pydantic import SecretStr
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from sqlalchemy import Engine, create_engine, event, make_url, select
 from sqlalchemy.orm import Session
 
 from ragops.db.tables import DEFAULT_TENANT_ID, Tenant
 
 MIGRATIONS_DIR = Path(__file__).parent / "migrations"
+
+
+class DatabaseSettings(BaseSettings):
+    """Only the settings that locate the database, read like Settings (environment, .env), so
+    migrating or copying a database never asks for the Gemini key."""
+
+    model_config = SettingsConfigDict(env_prefix="RAGOPS_", env_file=".env", extra="ignore")
+
+    database_url: SecretStr | None = None
+    data_dir: Path = Path("data")
 
 
 class SchemaNotCurrentError(RuntimeError):

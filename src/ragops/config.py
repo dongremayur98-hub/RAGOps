@@ -135,6 +135,10 @@ class Settings(BaseSettings):
     # postgresql+psycopg://user:password@localhost:5432/ragops; it holds a password, so it is
     # secret.
     database_url: SecretStr | None = None
+    # Where chunks and vectors live: "chroma" (files under data_dir/chroma) or "pgvector"
+    # (the chunks table; needs a PostgreSQL database_url and 768-dimension embeddings).
+    # With pgvector, keyword search is PostgreSQL full-text search instead of BM25.
+    vector_store: Literal["chroma", "pgvector"] = "chroma"
 
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")
@@ -167,6 +171,21 @@ class Settings(BaseSettings):
             )
         if self.reranker == "cohere" and self.cohere_api_key is None:
             raise ValueError("reranker 'cohere' needs RAGOPS_COHERE_API_KEY")
+        return self
+
+    # pgvector stores chunks in PostgreSQL, in a column sized for 768 dimensions.
+    @model_validator(mode="after")
+    def check_vector_store_settings(self):
+        if self.vector_store != "pgvector":
+            return self
+        url = "" if self.database_url is None else self.database_url.get_secret_value()
+        if not url.startswith("postgresql"):
+            raise ValueError("vector_store 'pgvector' needs a PostgreSQL RAGOPS_DATABASE_URL")
+        if self.embedding_dimensions != 768:
+            raise ValueError(
+                f"vector_store 'pgvector' stores 768-dimension vectors, not"
+                f" {self.embedding_dimensions}"
+            )
         return self
 
     # Every configured model needs a price; a missing one would be costed at $0 and

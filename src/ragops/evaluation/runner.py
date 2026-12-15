@@ -52,8 +52,10 @@ from ragops.generation.prompts import source_id
 from ragops.providers.gemini import UsageLimitError
 from ragops.service import RagService
 
-# Settings an experiment may not change: the secret, and where the data lives.
-FORBIDDEN_OVERRIDES = {"gemini_api_key", "cohere_api_key", "data_dir"}
+# Settings an experiment may not change: secrets and where the data lives. They stay in the
+# environment; a config describes only the setup it tests, and a snapshot never holds a secret.
+FORBIDDEN_OVERRIDES = {"gemini_api_key", "cohere_api_key", "database_url", "data_dir"}
+SECRET_SETTINGS = {"gemini_api_key", "cohere_api_key", "database_url"}
 
 # Package versions recorded with every run, because an upgrade can move results.
 RECORDED_PACKAGES = (
@@ -118,7 +120,7 @@ def resolve_settings(base: Settings, overrides: dict[str, Any]) -> Settings:
 def config_snapshot(config: EvalConfig, settings: Settings) -> dict:
     return {
         "config": config.model_dump(mode="json"),
-        "settings": settings.model_dump(mode="json", exclude={"gemini_api_key", "cohere_api_key"}),
+        "settings": settings.model_dump(mode="json", exclude=SECRET_SETTINGS),
     }
 
 

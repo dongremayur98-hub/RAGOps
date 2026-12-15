@@ -6,26 +6,14 @@ from the environment or .env, else the SQLite file under RAGOPS_DATA_DIR. Never 
 """
 
 from logging.config import fileConfig
-from pathlib import Path
 
 from alembic import context
-from pydantic import SecretStr
-from pydantic_settings import BaseSettings, SettingsConfigDict
 
-from ragops.db.engine import create_db_engine, resolve_database_url
+from ragops.db.engine import DatabaseSettings, create_db_engine, resolve_database_url
 from ragops.db.tables import Base
 
 config = context.config
 target_metadata = Base.metadata
-
-
-class DatabaseSettings(BaseSettings):
-    """Only the two settings a migration needs, so migrating never asks for the Gemini key."""
-
-    model_config = SettingsConfigDict(env_prefix="RAGOPS_", env_file=".env", extra="ignore")
-
-    database_url: SecretStr | None = None
-    data_dir: Path = Path("data")
 
 
 # Applies the migrations on one connection, in one transaction.

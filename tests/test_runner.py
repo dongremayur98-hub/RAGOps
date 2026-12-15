@@ -105,6 +105,8 @@ def test_resolve_settings_validates_overrides_before_any_call(fake_service):
         resolve_settings(base, {"retreival_strategy": "bm25"})
     with pytest.raises(ValueError, match="may not set"):
         resolve_settings(base, {"gemini_api_key": "other"})
+    with pytest.raises(ValueError, match="may not set"):
+        resolve_settings(base, {"database_url": "postgresql+psycopg://u:p@h/db"})
     with pytest.raises(ValidationError):  # a rule across fields still holds
         resolve_settings(base, {"fusion_candidates": 3, "retrieval_top_k": 6})
 

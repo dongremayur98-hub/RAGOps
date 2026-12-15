@@ -30,6 +30,7 @@ def describe_run(service: RagService, settings: Settings, dataset: Path, kind: s
         "dataset": str(dataset),
         "dataset_sha256": file_sha256(dataset),
         "collection": service.vector_index.collection_name,
+        "vector_store": settings.vector_store,
         "indexed_documents": sorted(indexed_filenames(service)),
         "embedding_model": settings.embedding_model,
         "embedding_dimensions": settings.embedding_dimensions,
