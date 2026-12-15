@@ -31,6 +31,7 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - run at most 2 heavy processes at a time
 - Use Python 3.12, managed by uv. The python.org 3.12 install fails SSL verification for stdlib `urllib`, so prefer uv's Python.
 - **Install packages only into the project's `.venv`**, with `uv add` (or `uv add --dev` for dev tools). Never install anything system-wide without the owner's approval. That means no plain `pip install` (global, `--user` or `sudo`), `uv tool install`, `brew install` or `npm install -g`.
+- On Linux (CI, and the Docker image from P8) install with `UV_LINK_MODE=copy`. uv's default there hard-links files from its cache, and NLTK, which LlamaIndex's sentence splitter uses, refuses to open a data file with more than one link. macOS uses copy-on-write clones, so local installs are fine.
 - Claude Code plugins enabled for this project (in `.claude/settings.json`):
   - **context7:** a remote docs server; nothing runs locally. Queries go to context7.com, so never put document text or secrets in them.
   - **superpowers:** skills for TDD, debugging and planning.
