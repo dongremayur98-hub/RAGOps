@@ -69,7 +69,7 @@ Each phase ends with working software, passing tests and measured results. There
 | 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done, tagged `phase-0` (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion, M1.4 retrieval and answering, M1.5 web UI and M1.6 retrieval metrics built; baseline run next) |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus. M2.3: answer judges built, not yet validated against human labels) |
-| 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the runs on the full corpus) |
+| 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the runs on the full corpus. M3.1: embedding cache built, so no text is embedded twice) |
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | — |
 | 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | — |
 | 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |

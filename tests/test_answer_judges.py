@@ -16,6 +16,7 @@ from ragops.evaluation.answer_judges import (
 )
 from ragops.models import Answer, AnswerSentence, RetrievedChunk
 from ragops.providers.gemini import GeminiProvider, GenerationResult, build_client
+from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
 
 QUESTION = "How long is FMLA leave?"
@@ -236,7 +237,12 @@ def test_numbers_match_is_false_when_the_answer_has_a_different_number():
 @pytest.mark.live
 def test_live_judges_catch_an_unsupported_claim(tmp_path):
     settings = Settings()
-    provider = GeminiProvider(build_client(settings), settings, UsageLedger(tmp_path / "u.db"))
+    provider = GeminiProvider(
+        build_client(settings),
+        settings,
+        UsageLedger(tmp_path / "u.db"),
+        EmbeddingCache(tmp_path / "cache.db"),
+    )
     answer = Answer(
         answer_found=True,
         sentences=[

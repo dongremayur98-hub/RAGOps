@@ -6,6 +6,8 @@ Safeguards around every request:
 - the daily budget is checked first, and an exhausted budget stops the request (fail loudly);
   generation also stops at the daily LLM call cap;
 - embedding requests are paced by tokens per minute, so the free-tier quota isn't hit;
+- every vector is kept in the embedding cache as soon as it arrives, and a text already in
+  the cache is never sent again (the free tier embeds only 1,000 texts a day);
 - every call is recorded in the usage ledger, and every response is checked (ADR-0005).
 """
 
@@ -21,6 +23,7 @@ from pydantic import BaseModel
 
 from ragops.config import ModelPrice, Settings
 from ragops.models import Chunk
+from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
 
 # How calls are labeled in the usage ledger.
@@ -149,12 +152,14 @@ class GeminiProvider:
         client: genai.Client,
         settings: Settings,
         ledger: UsageLedger,
+        embedding_cache: EmbeddingCache,
         sleep: Callable[[float], None] = time.sleep,
         monotonic: Callable[[], float] = time.monotonic,
     ):
         self.client = client
         self.settings = settings
         self.ledger = ledger
+        self.embedding_cache = embedding_cache
         self.sleep = sleep
         self.monotonic = monotonic
         self.chunks_per_request = chunks_per_request(settings)
@@ -164,18 +169,42 @@ class GeminiProvider:
 
     # Returns one vector per chunk, in the same order as the chunks.
     def embed_documents(self, chunks: list[Chunk]) -> list[list[float]]:
-        vectors = []
-        for start in range(0, len(chunks), self.chunks_per_request):
-            texts = []
-            for chunk in chunks[start : start + self.chunks_per_request]:
-                texts.append(document_text_for_embedding(chunk))
-            vectors.extend(self._embed_texts(texts, EMBEDDING_CALL_KIND))
-        return vectors
+        texts = []
+        for chunk in chunks:
+            texts.append(document_text_for_embedding(chunk))
+        return self._embed_with_cache(texts, EMBEDDING_CALL_KIND)
 
     # Returns the vector of one question. It shares the pacing with document embedding,
     # because both count against the same per-minute quota.
     def embed_query(self, question: str) -> list[float]:
-        return self._embed_texts([query_text_for_embedding(question)], QUERY_EMBEDDING_CALL_KIND)[0]
+        return self._embed_with_cache(
+            [query_text_for_embedding(question)], QUERY_EMBEDDING_CALL_KIND
+        )[0]
+
+    # Returns one vector per text, in order. Cached texts cost nothing; the rest go to Gemini
+    # in batches, and each batch is cached as soon as it arrives, so when a later batch fails
+    # (the daily quota, a crash) a retry pays only for what is still missing. A text that
+    # appears twice is sent once.
+    def _embed_with_cache(self, texts: list[str], kind: str) -> list[list[float]]:
+        model = self.settings.embedding_model
+        dimensions = self.settings.embedding_dimensions
+        vectors_by_text = self.embedding_cache.get_many(model, dimensions, texts)
+        missing = []
+        for text in texts:
+            if text not in vectors_by_text and text not in missing:
+                missing.append(text)
+
+        for start in range(0, len(missing), self.chunks_per_request):
+            batch = missing[start : start + self.chunks_per_request]
+            batch_vectors = self._embed_texts(batch, kind)
+            self.embedding_cache.put_many(model, dimensions, batch, batch_vectors)
+            for text, vector in zip(batch, batch_vectors, strict=True):
+                vectors_by_text[text] = vector
+
+        vectors = []
+        for text in texts:
+            vectors.append(vectors_by_text[text])
+        return vectors
 
     # Asks the generation model for JSON matching schema (a pydantic model) and returns it
     # parsed. The budget and the daily LLM call cap are checked before anything is sent.

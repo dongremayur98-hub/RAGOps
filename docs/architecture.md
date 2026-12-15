@@ -193,6 +193,7 @@ sequenceDiagram
 - **SQLite `documents` table** (stdlib `sqlite3`): the source of truth for which documents exist and their state. Columns include `id`, `filename`, `title`, `sha256` (UNIQUE), `page_count`, `chunk_count`, `status` (CHECK constraint on the allowed values), `error_message`, `parser_version`, `chunker_id`, `embedding_model`, `embedding_dim`, `collection_name` and timestamps.
 - **Chroma collection** `chunks__{model}__{dim}__{chunker}` (cosine space, telemetry off, no Chroma embedding function): a **rebuildable index**, never the source of truth. Each record holds the id `{doc_id}:{page}:{n}`, the embedding, the text and flat metadata (`document_id`, `filename`, `title`, `page_number`, `chunk_index`). The parser version lives in the registry; a content hash arrives with the embedding cache (P3).
 - **SQLite usage ledger** (`data/usage.sqlite3`, table `api_calls`): every Gemini call with its kind, model, tokens and estimated paid-tier cost, per UTC day. The daily budget and call caps are checked against it, so they survive restarts.
+- **SQLite embedding cache** (`data/embedding_cache.sqlite3`, table `embeddings`, built in M3.1): every vector Gemini returned, keyed by model, dimensions and the SHA-256 of the exact text sent (its document or query prefix included, so a chunk and a question never share a vector). Only the hash is stored, never the text. `GeminiProvider` looks texts up before batching, sends only the missing ones (each distinct text once) and stores each batch as soon as it arrives, so a document that fails part-way (the daily quota) pays only for its missing batches on retry, and evaluation runs pay for each question once. Cache hits make no API call and no ledger entry.
 - **Files:** originals under `data/files/<doc_id>/`. The whole `data/` folder is ignored by git.
 
 ### 6.2 Phase 4 onward: PostgreSQL + pgvector, one system of record
@@ -277,7 +278,7 @@ RAGOps/
 Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
-- **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py`.
+- **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py` (built in M3.1).
 - **P4:** `db/` with Alembic `migrations/`, `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.
