@@ -67,13 +67,33 @@ class SentenceOut(Record):
     source_ids: list[str]
 
 
+class SourceOut(BaseModel):
+    """One passage the answer was based on, for the retrieved-context inspector."""
+
+    source_id: str  # "S1", "S2", ...: the ids the sentences cite
+    chunk_id: str
+    document_id: str
+    filename: str
+    title: str
+    page_number: int  # the section number for DOCX and Markdown files
+    similarity: float
+    text: str
+
+
 class ChatOut(BaseModel):
     conversation_id: str
     answer_found: bool
     abstain_reason: str | None
     sentences: list[SentenceOut]
     citations: list[CitationOut]
+    sources: list[SourceOut]
+    details: list[str]  # how it was answered: the retrieval setup and each stage's seconds
+    cost_usd: float  # estimated at paid-tier prices
     trace_id: str
+
+
+class UsageOut(BaseModel):
+    spent_today_usd: float  # estimated paid-tier cost of today's (UTC) Gemini calls
 
 
 class ConversationOut(Record):

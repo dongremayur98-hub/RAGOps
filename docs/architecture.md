@@ -6,7 +6,7 @@ A living overview of how RAGOps fits together. It describes the target design an
 
 ## 1. What RAGOps does
 
-Organizations upload documents (PDF first, then DOCX and Markdown). RAGOps parses, cleans, chunks, embeds and indexes them, keeping **provenance** (document, version, page or section). Users ask questions and get answers that:
+Organizations upload documents (PDF, DOCX and Markdown). RAGOps parses, cleans, chunks, embeds and indexes them, keeping **provenance** (document, version, page or section). Users ask questions and get answers that:
 - come only from documents they are **allowed to see**
 - carry citations that are **checked automatically**
 - **abstain** when the evidence is weak, instead of guessing
@@ -123,6 +123,11 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 - Errors have one shape, `{"error": {"code", "message", "request_id"}}`. Messages written for users pass through (400, 404, 429); an unexpected error says only that something went wrong (500), and its details go to the log under the request id.
 - `RagService.chat` stores each question and answer, with citations, in one transaction (`db/conversations.py`). The conversation's earlier questions are the follow-up history. Every read takes the user id; until Phase 5 there is one local user.
 - `python -m ragops.api` listens on 127.0.0.1:8000 only (a test enforces it), because there is no login until Phase 5. With Chroma it runs the worker in a thread; with pgvector, run `python -m ragops.worker` next to it.
+- `POST /chat` also returns the passages the answer was based on (`sources`: id, file, page, similarity, text) and how it was answered (`details`); `GET /usage/today` returns the day's estimated spend.
+
+**The web page as an API client** (M4.5). `app/streamlit_app.py` calls the API through `ragops/api_client.py` (httpx) and nothing else: it needs only `RAGOPS_API_URL`, never the Gemini key or the database. An upload waits up to a minute for its job, then leaves it to the worker. The API keeps the conversation id, so follow-ups use the conversation's earlier questions. The formatting helpers in `presentation.py` read attributes only, so they format the API's response models and the service's dataclasses alike.
+
+**DOCX and Markdown** (M4.5, `ingestion/sections.py`). These files have no pages, so a heading starts a new **section**, numbered 1, 2, 3 in reading order (text before the first heading is section 1). A section is stored where a PDF stores its page number, so chunks never cross a section and citations say "section N" (the word depends only on the file's extension). DOCX: paragraphs and tables in document order (python-docx `iter_inner_content`), Title and Heading 1–6 styles start sections and are kept as Markdown headings, tables become one line per row. Markdown: ATX headings (`#` to `######`) outside code fences; the first level-1 heading is the title. Validation dispatches on the extension; a DOCX must be a zip archive that unpacks to at most 10 times the upload limit (a zip-bomb guard), and a Markdown file must be UTF-8. Originals keep their extension (`data/files/<version id>/original.docx`). Shortcut: citations show the section number, not the heading's words.
 
 **Re-ingestion** (for example a new chunker) builds a *new* collection from the stored originals. Both are compared in an evaluation run before the old one is dropped.
 
@@ -144,7 +149,7 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | 12 | Build the prompt | P1 (built) | Rules as the system instruction (static, so implicit caching can reuse them), then numbered `<source id="S1" file="…" page="…">` blocks of untrusted data with `&`, `<`, `>` and `"` escaped so a document can't close its block, then the question. `PROMPT_VERSION` is recorded in every trace |
 | 13 | Generate | P1 (built) | Structured output `{answer_found, sentences: [{text, source_ids}]}` via `response_schema`; explicit thinking level (minimal), output limit, timeout and retries; tokens (thinking counted as output) and estimated cost go to the usage ledger. Unparseable output (for example cut at `MAX_TOKENS`) is an error, not an empty answer |
 | 14 | Validate citations | P1 (built)/P2 | Deterministic: cited ids ⊆ provided ids, and every sentence is cited. Invalid ids are removed and the answer flagged; a sentence left without a source is dropped; if none is left, the system abstains. P2 adds a judge check that each source supports its sentence |
-| 15 | Return the answer | P1 (built) | `app/streamlit_app.py` renders every model and document string with `st.text` (no Markdown, no HTML), with sources (file, page), a retrieved-context inspector (similarity, page, text) and the trace id. Formatting lives in `presentation.py`, so it is tested without Streamlit |
+| 15 | Return the answer | P1 (built), P4 (through the API) | `app/streamlit_app.py` renders every model and document string with `st.text` (no Markdown, no HTML), with sources (file, page or section), a retrieved-context inspector (similarity, page, text) and the trace id. Since M4.5 it gets all of it from `POST /chat`. Formatting lives in `presentation.py`, so it is tested without Streamlit |
 
 ```mermaid
 sequenceDiagram
@@ -300,7 +305,7 @@ Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, replaced by `db/documents.py` in M4.1; file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
 - **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py` (built in M3.1).
-- **P4:** `db/` with Alembic `migrations/` (built in M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `api/` and `db/conversations.py` (M4.4), `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
+- **P4 (built):** `db/` with Alembic `migrations/` (M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` and `storage/pg_vector_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `api/` and `db/conversations.py` (M4.4), `api_client.py` and `ingestion/sections.py` (M4.5).
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.
 - **P7:** `agents/` (state, nodes, graph, budgets).
