@@ -6,7 +6,8 @@ Run from the repo root (needs the key; one query embedding per answerable questi
 The search is RagService.retrieve with the configured strategy; compare strategies with
     RAGOPS_RETRIEVAL_STRATEGY=hybrid_rrf uv run python scripts/eval_retrieval.py --dataset ...
 
-A retrieved chunk is relevant when its file and page are one of the item's evidence pages.
+A retrieved chunk is relevant when it is from an evidence file and page and holds at least
+half of that evidence quote's words (evaluation/relevance.py), whatever the chunk size.
 Writes eval/runs/<run id>/summary.json (committed) and items.jsonl (ignored by git).
 """
 
@@ -16,7 +17,8 @@ import sys
 from pathlib import Path
 
 from ragops.config import Settings
-from ragops.evaluation.golden import GoldenItem, load_golden_items
+from ragops.evaluation.golden import Evidence, GoldenItem, load_golden_items
+from ragops.evaluation.relevance import matched_evidence
 from ragops.evaluation.retrieval_metrics import hit_rate_at_k, mean, recall_at_k, reciprocal_rank
 from ragops.evaluation.runs import describe_run, indexed_filenames, write_run
 from ragops.service import RagService, build_service
@@ -25,14 +27,15 @@ HIT_RATE_KS = (1, 3, 5, 10)
 RECALL_KS = (5, 10)
 
 
-# Computes every metric of one item from its retrieved pages and its evidence pages.
-def item_metrics(retrieved_pages: list[tuple[str, int]], evidence_pages: set) -> dict:
-    relevance = [page in evidence_pages for page in retrieved_pages]
+# Computes every metric of one item from its retrieved chunks (best first) and its evidence.
+def item_metrics(retrieved: list, evidence: list[Evidence]) -> dict:
+    matches = matched_evidence(retrieved, evidence)
+    relevance = [bool(matched) for matched in matches]
     metrics = {}
     for k in HIT_RATE_KS:
         metrics[f"hit@{k}"] = hit_rate_at_k(relevance, k)
     for k in RECALL_KS:
-        metrics[f"recall@{k}"] = recall_at_k(retrieved_pages, evidence_pages, k)
+        metrics[f"recall@{k}"] = recall_at_k(matches, len(evidence), k)
     metrics["mrr"] = reciprocal_rank(relevance)
     return metrics
 
@@ -77,11 +80,9 @@ def evaluate_items(service: RagService, items: list[GoldenItem]) -> list[dict]:
     for item in items:
         retrieved, stage_seconds = service.retrieve(item.question)
         stage_seconds["total"] = sum(stage_seconds.values())
-        retrieved_pages = [(chunk.filename, chunk.page_number) for chunk in retrieved]
-        evidence_pages = {(Path(evidence.file).name, evidence.page) for evidence in item.evidence}
         evidence_indexed = True
-        for filename, _page in evidence_pages:
-            if filename not in indexed:
+        for evidence in item.evidence:
+            if Path(evidence.file).name not in indexed:
                 evidence_indexed = False
         rows.append(
             {
@@ -90,7 +91,7 @@ def evaluate_items(service: RagService, items: list[GoldenItem]) -> list[dict]:
                 "evidence_indexed": evidence_indexed,
                 "retrieved": [chunk.chunk_id for chunk in retrieved],
                 "similarities": [round(chunk.similarity, 4) for chunk in retrieved],
-                "metrics": item_metrics(retrieved_pages, evidence_pages),
+                "metrics": item_metrics(retrieved, item.evidence),
                 "stage_seconds": {name: round(value, 4) for name, value in stage_seconds.items()},
             }
         )
