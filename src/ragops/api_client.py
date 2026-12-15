@@ -1,0 +1,120 @@
+"""A small client for the RAGOps HTTP API (M4.5), used by the web page.
+
+The page talks to the API like any other client, so it holds no business logic and needs no
+Gemini key: the API process owns the service, the database and the key. Responses come back
+as the API's own schema models. Any error response raises ApiError with the API's message,
+which was written for users; an unexpected error says only that something went wrong.
+"""
+
+import time
+
+import httpx
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from ragops.api.schemas import (
+    ChatOut,
+    ConversationDetailOut,
+    ConversationOut,
+    DocumentOut,
+    JobOut,
+    UploadOut,
+    UsageOut,
+)
+
+FINISHED_JOB_STATUSES = ("succeeded", "failed")
+# Answering can take a while: a follow-up rewrite, retrieval and one generation call.
+REQUEST_TIMEOUT_SECONDS = 120.0
+
+
+class ClientSettings(BaseSettings):
+    """Only the API's address, read like Settings (environment, .env), so the page never
+    asks for the Gemini key."""
+
+    model_config = SettingsConfigDict(env_prefix="RAGOPS_", env_file=".env", extra="ignore")
+
+    api_url: str = "http://127.0.0.1:8000"
+
+
+class ApiError(Exception):
+    """An error response from the API: its HTTP status, code, message and request id."""
+
+    def __init__(self, status: int, code: str, message: str, request_id: str | None):
+        super().__init__(message)
+        self.status = status
+        self.code = code
+        self.message = message
+        self.request_id = request_id
+
+
+class RagOpsClient:
+    """Calls the API. Tests pass FastAPI's TestClient (an httpx.Client) as http_client."""
+
+    # base_url is where the API listens; http_client, when given, is used instead of a new one.
+    def __init__(self, base_url: str | None = None, http_client: httpx.Client | None = None):
+        if http_client is None:
+            http_client = httpx.Client(base_url=base_url, timeout=REQUEST_TIMEOUT_SECONDS)
+        self.http = http_client
+
+    # Sends one request and returns the decoded JSON body, or raises ApiError.
+    def _request(self, method: str, path: str, **kwargs):
+        response = self.http.request(method, path, **kwargs)
+        if response.is_success:
+            return response.json()
+        try:
+            error = response.json()["error"]
+            code, message = error["code"], error["message"]
+        except (ValueError, KeyError, TypeError):
+            code, message = "http_error", f"The API answered with status {response.status_code}."
+        raise ApiError(response.status_code, code, message, response.headers.get("X-Request-ID"))
+
+    def health(self) -> dict:
+        return self._request("GET", "/health")
+
+    def list_documents(self) -> list[DocumentOut]:
+        return [DocumentOut.model_validate(item) for item in self._request("GET", "/documents")]
+
+    # Uploads a file's bytes under the user's filename; the API registers it and queues a job.
+    def upload(self, filename: str, content: bytes, document_id: str | None = None) -> UploadOut:
+        data = {} if document_id is None else {"document_id": document_id}
+        files = {"file": (filename, content, "application/octet-stream")}
+        return UploadOut.model_validate(self._request("POST", "/documents", files=files, data=data))
+
+    def get_job(self, job_id: str) -> JobOut:
+        return JobOut.model_validate(self._request("GET", f"/jobs/{job_id}"))
+
+    # Polls a job until it succeeds or fails, or until wait_seconds pass; returns its last state.
+    def wait_for_job(
+        self, job_id: str, wait_seconds: float = 60.0, poll_seconds: float = 1.0
+    ) -> JobOut:
+        deadline = time.monotonic() + wait_seconds
+        job = self.get_job(job_id)
+        while job.status not in FINISHED_JOB_STATUSES and time.monotonic() < deadline:
+            time.sleep(poll_seconds)
+            job = self.get_job(job_id)
+        return job
+
+    # Hides the document at once and queues the purge of its chunks and files.
+    def delete_document(self, document_id: str) -> JobOut:
+        return JobOut.model_validate(self._request("DELETE", f"/documents/{document_id}"))
+
+    def chat(
+        self,
+        question: str,
+        conversation_id: str | None = None,
+        document_ids: list[str] | None = None,
+    ) -> ChatOut:
+        body = {"question": question, "conversation_id": conversation_id}
+        if document_ids is not None:
+            body["document_ids"] = document_ids
+        return ChatOut.model_validate(self._request("POST", "/chat", json=body))
+
+    def list_conversations(self) -> list[ConversationOut]:
+        items = self._request("GET", "/conversations")
+        return [ConversationOut.model_validate(item) for item in items]
+
+    def get_conversation(self, conversation_id: str) -> ConversationDetailOut:
+        body = self._request("GET", f"/conversations/{conversation_id}")
+        return ConversationDetailOut.model_validate(body)
+
+    def spent_today_usd(self) -> float:
+        return UsageOut.model_validate(self._request("GET", "/usage/today")).spent_today_usd

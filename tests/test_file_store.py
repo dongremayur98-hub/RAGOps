@@ -49,3 +49,17 @@ def test_rejects_document_ids_that_are_not_uuids(tmp_path, bad_document_id):
     with pytest.raises(ValueError, match="not a valid document id"):
         store.delete(bad_document_id)
     assert not (tmp_path / "files").exists()
+
+
+# An original keeps its extension, and an extension that could leave the folder is refused.
+def test_original_keeps_its_extension(tmp_path):
+    source = tmp_path / "upload.tmp"
+    source.write_bytes(b"PK\x03\x04")
+    store = FileStore(tmp_path / "files")
+
+    saved_path = store.save(DOCUMENT_ID, source, ".docx")
+
+    assert saved_path == tmp_path / "files" / DOCUMENT_ID / "original.docx"
+    for bad_suffix in ["/../x", ".DOCX", "docx", ""]:
+        with pytest.raises(ValueError, match="not a valid file extension"):
+            store.path_for(DOCUMENT_ID, bad_suffix)

@@ -1,12 +1,18 @@
 """Formatting for the UI: answers, sources, documents and errors as plain strings.
 
-No Streamlit here, so it is tested on its own. The UI shows these strings with st.text,
-which renders no Markdown and no HTML: model output like ![x](http://...) stays text.
+The helpers read attributes only, so they format the service's dataclasses (scripts) and the
+API's response models (the web page) alike. No Streamlit here, so it is tested on its own.
+The UI shows these strings with st.text, which renders no Markdown and no HTML: model output
+like ![x](http://...) stays text.
 """
 
+import httpx
+
+from ragops.api_client import ApiError
 from ragops.config import Settings
 from ragops.db.documents import DocumentNotFoundError
 from ragops.ingestion.pipeline import IngestionError
+from ragops.ingestion.sections import location_noun
 from ragops.ingestion.validation import InvalidFileError
 from ragops.models import Answer, DocumentRecord, RetrievedChunk
 from ragops.providers.gemini import UsageLimitError
@@ -36,18 +42,19 @@ def answer_lines(answer: Answer) -> list[str]:
     return lines
 
 
-# One line per cited source: its id, file and page.
+# One line per cited source: its id, file and page (section for DOCX and Markdown).
 def source_lines(answer: Answer) -> list[str]:
     lines = []
     for citation in answer.citations:
-        lines.append(f"{citation.source_id}: {citation.filename}, page {citation.page_number}")
+        location = f"{location_noun(citation.filename)} {citation.page_number}"
+        lines.append(f"{citation.source_id}: {citation.filename}, {location}")
     return lines
 
 
 # The heading of one retrieved chunk in the context inspector.
 def context_heading(position: int, chunk: RetrievedChunk) -> str:
     return (
-        f"S{position + 1} · {chunk.filename} · page {chunk.page_number}"
+        f"S{position + 1} · {chunk.filename} · {location_noun(chunk.filename)} {chunk.page_number}"
         f" · similarity {chunk.similarity:.3f}"
     )
 
@@ -58,7 +65,11 @@ MAX_ERROR_CHARS = 100
 
 # A document in the list: name, status, pages, and chunks or the start of the failure reason.
 def document_line(record: DocumentRecord) -> str:
-    parts = [record.filename, record.status, f"{record.page_count} pages"]
+    parts = [
+        record.filename,
+        record.status,
+        f"{record.page_count} {location_noun(record.filename)}s",
+    ]
     if record.status == "failed" and record.error_message:
         reason = record.error_message
         if len(reason) > MAX_ERROR_CHARS:
@@ -69,16 +80,15 @@ def document_line(record: DocumentRecord) -> str:
     return " · ".join(parts)
 
 
-# A message when an upload is too big, checked before the file is written anywhere.
-def check_upload_size(size_bytes: int, max_upload_mb: int) -> str | None:
-    if size_bytes > max_upload_mb * 1024 * 1024:
-        return f"the file is larger than {max_upload_mb} MB"
-    return None
-
-
 # A sentence a user can act on. Unknown errors show only their type, never their message,
 # which could hold paths or other internal details.
 def friendly_error(error: Exception) -> str:
+    if isinstance(error, ApiError):  # the API's messages are written for users
+        if error.status >= 500:
+            return f"{error.message} (request {error.request_id})"
+        return error.message
+    if isinstance(error, httpx.TransportError):
+        return "The RAGOps API is not reachable. Start it with: uv run python -m ragops.api"
     if isinstance(error, _USER_FACING_ERRORS):
         return str(error)
     if isinstance(error, UsageLimitError):

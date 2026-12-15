@@ -114,6 +114,12 @@ def test_chat_stores_conversations_and_uses_history(client, fake_service, fake_l
     assert answer["citations"][0]["filename"] == "leave.pdf"
     assert answer["citations"][0]["title"] == "Leave Policy"
     assert answer["trace_id"]
+    assert answer["sources"][0]["source_id"] == "S1"
+    assert LEAVE_TEXT in answer["sources"][0]["text"]
+    assert answer["sources"][0]["similarity"] > 0.99  # the fake embeds equal texts equally
+    assert "strategy: vector" in answer["details"]
+    assert answer["details"][-1].startswith("total: ")
+    assert answer["cost_usd"] >= 0
     conversation_id = answer["conversation_id"]
 
     fake_llm.rewrite = LEAVE_TEXT  # the follow-up is rewritten into a standalone question
@@ -132,6 +138,26 @@ def test_chat_stores_conversations_and_uses_history(client, fake_service, fake_l
     assert messages[0]["content"] == LEAVE_TEXT
     assert messages[1]["content"] == "Leave accrues every month. [S1]"
     assert messages[1]["citations"][0]["page_number"] == 1
+
+
+# A Word file goes through the same upload, job and chat as a PDF, counted in sections.
+def test_a_docx_upload_is_ingested_by_section(client, fake_service, make_docx):
+    path = make_docx([("paragraph", LEAVE_TEXT)], filename="leave.docx")
+    with path.open("rb") as file:
+        body = client.post("/documents", files={"file": ("leave.docx", file)}).json()
+
+    fake_service.run_next_job("worker-test")
+
+    document = client.get(f"/documents/{body['document']['id']}").json()
+    assert document["status"] == "ready"
+    assert document["page_count"] == 1
+    answer = client.post("/chat", json={"question": LEAVE_TEXT}).json()
+    assert answer["citations"][0]["filename"] == "leave.docx"
+
+
+# Today's estimated spend comes from the usage ledger.
+def test_usage_today(client):
+    assert client.get("/usage/today").json() == {"spent_today_usd": 0.0}
 
 
 def test_chat_errors(client):

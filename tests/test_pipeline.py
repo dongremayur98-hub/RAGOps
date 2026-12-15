@@ -9,6 +9,7 @@ from ragops.config import Settings
 from ragops.db.documents import DocumentRepository
 from ragops.ingestion.pdf_parser import PARSER_VERSION
 from ragops.ingestion.pipeline import IngestionError, ingest_version, register_upload
+from ragops.ingestion.sections import DOCX_PARSER_VERSION, MARKDOWN_SECTIONS_PARSER_VERSION
 from ragops.ingestion.validation import InvalidFileError
 from ragops.models import IngestionResult
 from ragops.storage.file_store import FileStore
@@ -234,3 +235,40 @@ def test_markdown_chunker_is_recorded(fake_service, make_pdf):
     assert result.record.chunker_id == "markdown-512-64"
     assert result.record.parser_version.startswith("pymupdf4llm-")
     assert result.record.status == "ready"
+
+
+# A Word file is ingested section by section: kept as original.docx, chunk ids carry the
+# section number, and the DOCX parser is recorded.
+def test_docx_is_ingested_by_section(parts, make_docx):
+    path = make_docx(
+        [
+            ("heading", 1, "Annual leave"),
+            ("paragraph", "Employees get 20 days of annual leave."),
+            ("heading", 1, "Sick leave"),
+            ("paragraph", "A certificate is needed after 3 days."),
+        ],
+        filename="leave.docx",
+    )
+
+    record = parts.ingest(path).record
+
+    assert record.status == "ready"
+    assert record.page_count == 2
+    assert record.title == "leave"
+    assert record.parser_version == DOCX_PARSER_VERSION
+    assert embedded_page_numbers(parts.embedder) == {1, 2}
+    assert parts.file_store.path_for(record.version_id, ".docx").exists()
+
+
+# A Markdown file is ingested the same way, with its first level-1 heading as the title.
+def test_markdown_file_is_ingested_by_section(parts, tmp_path):
+    path = tmp_path / "upload.tmp"
+    path.write_text("# Leave Guide\n\nIntro.\n\n## Carry-over\n\nFive days.\n", encoding="utf-8")
+
+    record = parts.ingest(path, original_filename="guide.md").record
+
+    assert record.status == "ready"
+    assert record.title == "Leave Guide"
+    assert record.parser_version == MARKDOWN_SECTIONS_PARSER_VERSION
+    assert embedded_page_numbers(parts.embedder) == {1, 2}
+    assert parts.file_store.path_for(record.version_id, ".md").exists()

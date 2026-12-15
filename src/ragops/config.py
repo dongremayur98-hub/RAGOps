@@ -149,6 +149,8 @@ class Settings(BaseSettings):
     job_lease_seconds: float = Field(default=1800.0, ge=60)
     # How long an idle worker waits before looking for new jobs again.
     worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+    # Where the web page (app/streamlit_app.py) finds the API ("python -m ragops.api").
+    api_url: str = "http://127.0.0.1:8000"
 
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")

@@ -287,14 +287,15 @@ class RagService:
 
     # Answers a question inside one of the user's conversations, or a new one when
     # conversation_id is None, and stores the question and answer. The conversation's earlier
-    # questions are the follow-up history. Nothing is stored for a rejected question.
+    # questions are the follow-up history. Nothing is stored for a rejected question. Also
+    # returns the seconds each stage took, for the "How this was answered" panel.
     def chat(
         self,
         user_id: str,
         question: str,
         conversation_id: str | None = None,
         document_ids: list[str] | None = None,
-    ) -> tuple[ConversationRecord, Answer]:
+    ) -> tuple[ConversationRecord, Answer, dict[str, float]]:
         conversation = None
         history = []
         if conversation_id is not None:
@@ -303,13 +304,13 @@ class RagService:
                 raise ConversationNotFoundError(f"no conversation with id {conversation_id}")
             history = self.conversations.earlier_questions(conversation_id)
         asked_at = utc_now()
-        answer = self.ask(question, document_ids, history)
+        answer, _retrieved, stage_seconds = self.ask_with_details(question, document_ids, history)
         answered_at = utc_now()
         cleaned = self._clean_question(question)
         if conversation is None:
             conversation = self.conversations.create(user_id, cleaned, asked_at)
         self.conversations.add_exchange(conversation.id, cleaned, answer, asked_at, answered_at)
-        return conversation, answer
+        return conversation, answer, stage_seconds
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.

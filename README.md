@@ -6,7 +6,7 @@
 
 ## What it does
 
-Organizations upload documents: PDF first, then DOCX and Markdown. RAGOps parses, cleans, chunks, embeds and indexes them. Each chunk keeps its **provenance**: the document, its version, and the page or section it came from.
+Organizations upload documents: PDF, Word (DOCX) and Markdown. RAGOps parses, cleans, chunks, embeds and indexes them. Each chunk keeps its **provenance**: the document, its version, and the page or section it came from.
 
 Users ask questions in plain language and get answers that:
 - come **only from documents they are allowed to see**
@@ -53,7 +53,7 @@ It is a **modular monolith**: one Python package, `ragops`.
 |---|---|
 | Language and tooling | Python 3.12, uv, ruff, pytest, GitHub Actions |
 | LLM and embeddings | Gemini via `google-genai` (called directly) |
-| Parsing | PyMuPDF, later python-docx |
+| Parsing | PyMuPDF (PDF), python-docx (DOCX), plain Python (Markdown) |
 | Chunking and BM25 | LlamaIndex, used as a component library only |
 | Storage | Chroma + SQLite (P1–P3), then PostgreSQL 17 + pgvector (P4+) |
 | API and UI | Streamlit (P1), FastAPI (P4) |
@@ -70,7 +70,7 @@ Each phase ends with working software, passing tests and measured results. There
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion, M1.4 retrieval and answering, M1.5 web UI and M1.6 retrieval metrics built; baseline run next) |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus. M2.2: chunk-independent relevance and context metrics. M2.3: answer judges built. M2.4: blind labeling page and judge-agreement report built; the 40 human labels come after the judged baseline run. M2.5: resumable experiment runner from TOML configs and a run comparison with bootstrap confidence intervals; baseline v1 waits for the full corpus) |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the runs on the full corpus. M3.1: embedding cache built, so no text is embedded twice; chunking experiments (256/512/1,024 tokens, section-aware Markdown) ready to run. M3.3: optional Cohere reranking with a fallback to the fused order. M3.4: follow-up rewriting in chat, optional query rewriting, multi-query and neighbor expansion. M3.5: per-answer setup and timings in the UI, and an experiment table; the new default is chosen once the runs exist) |
-| 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | In progress: M4.1–M4.4 built |
+| 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built (M4.1–M4.5); the pgvector parity runs wait for a PostgreSQL server and the whole corpus |
 | 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | — |
 | 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |
 | 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
@@ -99,12 +99,13 @@ Every setting is documented in [.env.example](.env.example). An invalid or missp
 ### Using the app
 
 ```bash
+uv run python -m ragops.api                 # the API on http://127.0.0.1:8000 (keep it running)
 uv run streamlit run app/streamlit_app.py   # opens http://localhost:8501
 ```
 
-The page is reachable from this computer only: it spends your Gemini quota and has no login yet.
+The page is a client of the API: the API holds the key, the database and the worker. Both are reachable from this computer only: they spend your Gemini quota and have no login yet.
 
-In the sidebar, upload a PDF and press **Ingest**. The document list shows each file's status, page and chunk counts, and a **Delete** button. Ask questions in the chat box. Each answer shows its sentences with source marks such as `[S1]`, the cited file and page, a **Retrieved context** panel with the passages and their similarity scores, and a trace id for the logs. When the documents don't cover the question, the app says "I don't know" instead of guessing. Each question is answered on its own: earlier questions are shown but not used.
+In the sidebar, upload a PDF, Word (.docx) or Markdown (.md) file and press **Ingest**; the page waits up to a minute for the ingestion job. The document list shows each file's status, page (or section) and chunk counts, and a **Delete** button. A Word or Markdown file has no pages, so its citations name a section: the text from one heading to the next, numbered from 1. Ask questions in the chat box. Each answer shows its sentences with source marks such as `[S1]`, the cited file and page, a **Retrieved context** panel with the passages and their similarity scores, and a trace id for the logs. When the documents don't cover the question, the app says "I don't know" instead of guessing. A follow-up question ("and for part-time staff?") is rewritten with the conversation's earlier questions before the search; **New conversation** starts over.
 
 The same use cases work from the command line: `scripts/ingest_folder.py` and `scripts/ask.py`.
 

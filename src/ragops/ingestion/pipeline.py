@@ -1,4 +1,5 @@
-"""The ingestion pipeline: one PDF in, a ready document version with indexed chunks out.
+"""The ingestion pipeline: one PDF, DOCX or Markdown file in, a ready document version with
+indexed chunks out.
 
 It has two halves, so an upload can return before the slow work (M4.3):
 - register_upload validates the file, registers the document (or a new version of one) and
@@ -27,7 +28,13 @@ from ragops.ingestion.pdf_parser import (
     parse_pdf,
     parse_pdf_markdown,
 )
-from ragops.ingestion.validation import validate_pdf
+from ragops.ingestion.sections import (
+    DOCX_PARSER_VERSION,
+    MARKDOWN_SECTIONS_PARSER_VERSION,
+    parse_docx,
+    parse_markdown,
+)
+from ragops.ingestion.validation import MARKDOWN_SUFFIXES, validate_upload
 from ragops.models import Chunk, DocumentRecord, PageText, ParsedPdf
 from ragops.storage.chunk_index import ChunkIndex
 from ragops.storage.file_store import FileStore
@@ -52,7 +59,7 @@ def register_upload(
     document_id: str | None = None,
 ) -> tuple[DocumentRecord, bool, bool]:
     # An invalid file raises InvalidFileError here, before anything is stored.
-    validated = validate_pdf(path, original_filename, settings.max_upload_mb, settings.max_pages)
+    validated = validate_upload(path, original_filename, settings.max_upload_mb, settings.max_pages)
     if document_id is None:
         record, created = registry.create_or_get(original_filename, validated)
     else:
@@ -64,7 +71,7 @@ def register_upload(
         )
     needs_ingest = created or record.status == "failed"
     if needs_ingest:
-        file_store.save(record.version_id, path)
+        file_store.save(record.version_id, path, file_suffix(original_filename))
     return record, created, needs_ingest
 
 
@@ -106,7 +113,7 @@ def _run_stages(
 
     started = time.perf_counter()
     registry.update_status(version_id, "parsing")
-    stored_path = file_store.path_for(version_id)
+    stored_path = file_store.path_for(version_id, file_suffix(record.filename))
     title, cleaned_pages, empty_pages = read_clean_pages(stored_path, record.filename, settings)
     stage_seconds["parsing"] = time.perf_counter() - started
 
@@ -135,7 +142,7 @@ def _run_stages(
         version_id,
         title=title,
         chunk_count=len(chunks),
-        parser_version=parser_version(settings),
+        parser_version=parser_version(settings, record.filename),
         chunker_id=settings_chunker_id(settings),
         embedding_model=settings.embedding_model,
         embedding_dim=settings.embedding_dimensions,
@@ -144,8 +151,20 @@ def _run_stages(
     return empty_pages, stage_seconds
 
 
-# The parser the configured chunker needs: Markdown pages for "markdown", plain text otherwise.
-def parser_version(settings: Settings) -> str:
+# The file's lowercase extension, which picks its parser and its stored name: ".pdf", ".docx",
+# ".md" or ".markdown".
+def file_suffix(filename: str) -> str:
+    return Path(filename).suffix.lower()
+
+
+# The parser this file needs: by type for DOCX and Markdown; for a PDF, Markdown pages when the
+# chunker is "markdown" and plain text otherwise.
+def parser_version(settings: Settings, filename: str) -> str:
+    suffix = file_suffix(filename)
+    if suffix == ".docx":
+        return DOCX_PARSER_VERSION
+    if suffix in MARKDOWN_SUFFIXES:
+        return MARKDOWN_SECTIONS_PARSER_VERSION
     return MARKDOWN_PARSER_VERSION if settings.chunker == "markdown" else PARSER_VERSION
 
 
@@ -154,14 +173,20 @@ def settings_chunker_id(settings: Settings) -> str:
     return chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
 
 
-# Reads a stored PDF with the parser the configured chunker needs and cleans every page.
-# Returns the title (the PDF's, else the file name without extension), the cleaned pages and
-# how many of them are empty. scripts/reindex.py uses it too.
+# Reads a stored original with the parser its type needs (for a PDF, the one the configured
+# chunker needs) and cleans every page or section. Returns the title (the file's own, else the
+# file name without extension), the cleaned pages and how many of them are empty.
+# scripts/reindex.py uses it too.
 def read_clean_pages(
     stored_path: Path, filename: str, settings: Settings
 ) -> tuple[str, list[PageText], int]:
     parsed: ParsedPdf
-    if settings.chunker == "markdown":
+    suffix = file_suffix(stored_path.name)
+    if suffix == ".docx":
+        parsed = parse_docx(stored_path)
+    elif suffix in MARKDOWN_SUFFIXES:
+        parsed = parse_markdown(stored_path)
+    elif settings.chunker == "markdown":
         parsed = parse_pdf_markdown(stored_path)
     else:
         parsed = parse_pdf(stored_path)
@@ -197,7 +222,7 @@ def make_chunks(
         version_id=version_id,
     )
     if not chunks:
-        raise IngestionError("no extractable text (scanned PDF?)")
+        raise IngestionError("no extractable text (a scanned PDF, or an empty file?)")
     return chunks
 
 

@@ -8,6 +8,7 @@ import argparse
 import sys
 
 from ragops.config import Settings
+from ragops.presentation import source_lines
 from ragops.service import build_service
 
 
@@ -26,8 +27,8 @@ def main() -> int:
         for sentence in answer.sentences:
             print(f"{sentence.text} [{', '.join(sentence.source_ids)}]")
         print("\nSources:")
-        for citation in answer.citations:
-            print(f"  {citation.source_id}: {citation.filename}, page {citation.page_number}")
+        for line in source_lines(answer):
+            print(f"  {line}")
     else:
         print(f"I don't know: the documents don't answer this ({answer.abstain_reason}).")
     if answer.citation_problems:

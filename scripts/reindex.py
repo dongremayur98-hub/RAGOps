@@ -21,7 +21,7 @@ from pathlib import Path
 
 from ragops.config import Settings
 from ragops.evaluation.runner import load_config, resolve_settings
-from ragops.ingestion.pipeline import make_chunks, read_clean_pages
+from ragops.ingestion.pipeline import file_suffix, make_chunks, read_clean_pages
 from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
 from ragops.service import RagService, build_service
 from ragops.storage.embedding_cache import EmbeddingCache
@@ -43,7 +43,7 @@ def reindex(
         if service.vector_index.count(record.id, record.version_id) > 0:
             totals["already_indexed"] += 1
             continue
-        stored_path = service.file_store.path_for(record.version_id)
+        stored_path = service.file_store.path_for(record.version_id, file_suffix(record.filename))
         title, pages, _empty_pages = read_clean_pages(stored_path, record.filename, settings)
         chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
         totals["chunks"] += len(chunks)

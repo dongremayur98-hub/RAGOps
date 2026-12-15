@@ -5,6 +5,7 @@ import math
 import os
 import random
 
+import docx  # tests build their own Word files; the app reads them only in sections.py
 import pymupdf  # tests build their own PDFs; the app reads PDFs only in pdf_parser.py
 import pytest
 
@@ -40,6 +41,32 @@ def make_pdf(tmp_path):
                 user_pw=user_password,
             )
         document.close()
+        return path
+
+    return make
+
+
+# Gives tests a function that writes a small Word file. blocks are ("heading", level, text),
+# ("paragraph", text) or ("table", [[cell, ...], ...]), written in order.
+@pytest.fixture
+def make_docx(tmp_path):
+    def make(blocks, title=None, filename="sample.docx"):
+        document = docx.Document()
+        for block in blocks:
+            if block[0] == "heading":
+                document.add_heading(block[2], level=block[1])
+            elif block[0] == "paragraph":
+                document.add_paragraph(block[1])
+            else:
+                rows = block[1]
+                table = document.add_table(rows=len(rows), cols=len(rows[0]))
+                for row_number, row in enumerate(rows):
+                    for column_number, cell_text in enumerate(row):
+                        table.cell(row_number, column_number).text = cell_text
+        if title is not None:
+            document.core_properties.title = title
+        path = tmp_path / filename
+        document.save(str(path))
         return path
 
     return make

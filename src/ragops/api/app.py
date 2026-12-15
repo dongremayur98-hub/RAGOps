@@ -33,7 +33,9 @@ from ragops.api.schemas import (
     DocumentOut,
     JobOut,
     MessageOut,
+    SourceOut,
     UploadOut,
+    UsageOut,
 )
 from ragops.config import Settings
 from ragops.db.conversations import LOCAL_USER_ID, ConversationNotFoundError
@@ -41,6 +43,7 @@ from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
+from ragops.presentation import retrieval_details
 from ragops.providers.gemini import UsageLimitError
 from ragops.service import InvalidQuestionError, RagService, build_service
 from ragops.worker import start_worker_thread
@@ -175,8 +178,8 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             return _error(request, 503, "not_ready", "The database schema is not current.")
         return {"status": "ready"}
 
-    # Uploads a PDF: registered at once, ingested by a job. document_id makes it a new
-    # version of that document.
+    # Uploads a PDF, Word (.docx) or Markdown file: registered at once, ingested by a job.
+    # document_id makes it a new version of that document.
     @app.post("/documents", status_code=202, response_model=UploadOut)
     def upload_document(
         file: Annotated[UploadFile, File()],
@@ -224,20 +227,43 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             raise HTTPException(status_code=404, detail="That job does not exist.")
         return JobOut.model_validate(job)
 
-    # Answers a question, in a new conversation or a given one, and stores both.
+    # Answers a question, in a new conversation or a given one, and stores both. The answer
+    # comes with the passages it was based on and how it was answered, as the UI shows them.
     @app.post("/chat", response_model=ChatOut)
     def chat(body: ChatIn):
-        conversation, answer = service.chat(
+        conversation, answer, stage_seconds = service.chat(
             LOCAL_USER_ID, body.question, body.conversation_id, body.document_ids
         )
+        sources = []
+        for position, chunk in enumerate(answer.sources):
+            sources.append(
+                SourceOut(
+                    source_id=f"S{position + 1}",
+                    chunk_id=chunk.chunk_id,
+                    document_id=chunk.document_id,
+                    filename=chunk.filename,
+                    title=chunk.title,
+                    page_number=chunk.page_number,
+                    similarity=chunk.similarity,
+                    text=chunk.text,
+                )
+            )
         return ChatOut(
             conversation_id=conversation.id,
             answer_found=answer.answer_found,
             abstain_reason=answer.abstain_reason,
             sentences=answer.sentences,
             citations=answer.citations,
+            sources=sources,
+            details=retrieval_details(service.settings, stage_seconds),
+            cost_usd=answer.cost_usd,
             trace_id=answer.trace_id,
         )
+
+    # Today's estimated spend, from the local usage ledger.
+    @app.get("/usage/today", response_model=UsageOut)
+    def usage_today():
+        return UsageOut(spent_today_usd=service.usage_ledger.spent_today_usd())
 
     @app.get("/conversations", response_model=list[ConversationOut])
     def list_conversations():

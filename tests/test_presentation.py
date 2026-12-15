@@ -1,11 +1,15 @@
 """Tests for the UI's pure formatting helpers (no Streamlit needed)."""
 
+from dataclasses import replace
+
+import httpx
+
+from ragops.api_client import ApiError
 from ragops.ingestion.validation import InvalidFileError
 from ragops.models import Answer, AnswerSentence, Citation, DocumentRecord
 from ragops.presentation import (
     ABSTAIN_MESSAGES,
     answer_lines,
-    check_upload_size,
     document_line,
     friendly_error,
     source_lines,
@@ -75,6 +79,16 @@ def test_source_lines_show_file_and_page():
     assert source_lines(make_answer()) == ["S1: leave.pdf, page 4"]
 
 
+# A Word or Markdown file is cited by section, and its size is counted in sections.
+def test_docx_and_markdown_are_shown_by_section():
+    answer = make_answer()
+    answer.citations[0] = Citation("S1", "d:4:0", "d", "leave.docx", "Leave", 4)
+    record = replace(make_record(), filename="guide.md")
+
+    assert source_lines(answer) == ["S1: leave.docx, section 4"]
+    assert document_line(record) == "guide.md · ready · 12 sections · 30 chunks"
+
+
 def test_document_line_shows_status_size_and_failure_reason():
     assert document_line(make_record()) == "leave.pdf · ready · 12 pages · 30 chunks"
     failed = document_line(make_record("failed", "IngestionError: no extractable text"))
@@ -93,9 +107,13 @@ def test_document_line_shortens_a_long_failure_reason():
     assert len(line) < 200
 
 
-def test_upload_size_is_checked_before_writing():
-    assert check_upload_size(25 * 1024 * 1024, 25) is None
-    assert "larger than 25 MB" in check_upload_size(25 * 1024 * 1024 + 1, 25)
+# The API's own messages are shown as they are; a server error adds its request id, and an
+# API that is not running says how to start it.
+def test_api_errors_are_shown_with_their_message():
+    assert friendly_error(ApiError(400, "invalid_file", "only PDF, Word", "r1")) == "only PDF, Word"
+    server_error = friendly_error(ApiError(500, "internal_error", "Something went wrong.", "r2"))
+    assert server_error == "Something went wrong. (request r2)"
+    assert "python -m ragops.api" in friendly_error(httpx.ConnectError("refused"))
 
 
 def test_friendly_errors():
