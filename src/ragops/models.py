@@ -123,6 +123,31 @@ class JobRecord:
 
 
 @dataclass(frozen=True)
+class ConversationRecord:
+    """One chat: its title (the first question, shortened) and when it last changed."""
+
+    id: str
+    user_id: str
+    title: str
+    created_at: str  # ISO 8601 time in UTC
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class MessageRecord:
+    """One stored chat message: a question, or an answer with the sources it cites."""
+
+    id: str
+    role: str  # "user" or "assistant"
+    content: str  # the question, or the answer's sentences each ending in its source ids
+    answer_found: bool | None  # None for questions
+    abstain_reason: str | None  # why there is no answer, as Answer.abstain_reason
+    trace_id: str | None  # the answer's trace record
+    citations: list["Citation"]
+    created_at: str
+
+
+@dataclass(frozen=True)
 class Submission:
     """What an upload did: the document (or its new version) and the job that will ingest it."""
 

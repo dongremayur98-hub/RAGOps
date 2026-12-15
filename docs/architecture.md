@@ -113,6 +113,17 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 
 **Jobs, workers and versions** (M4.3). An upload (`RagService.submit`) validates the file, registers the document, or a new version when a document id is given, keeps the original under `data/files/<version id>/`, and queues an `ingest` job in `ingestion_jobs`. A worker (`python -m ragops.worker`, PostgreSQL only; the local API runs one in a thread) claims the oldest due job: `FOR UPDATE SKIP LOCKED` on PostgreSQL, plus a conditional UPDATE on the attempt count on both databases, so two workers never start the same job. A claim carries a lease (`job_lease_seconds`); a job whose worker died is claimed again once the lease is old. Failures retry after `job_retry_seconds`, doubling each time, up to `job_max_attempts`. `RagService.ingest` (scripts, Streamlit, tests) submits and runs the job at once, with one attempt. A new version is ingested next to the current one (chunk ids `{version id}:{page}:{n}`). `mark_ready` switches `documents.current_version_id` in the same transaction, and the same job then removes the replaced version's chunks, file and row. Until then the old version keeps answering.
 
+**The HTTP API** (M4.4, `src/ragops/api/`). FastAPI routes translate HTTP to `RagService` calls and back. Routes are plain `def`, run in a thread pool because the service blocks.
+- Documents: `POST /documents` (multipart; `document_id` makes a new version; answers 202 with the job), `GET /documents`, `GET /documents/{id}`, `DELETE /documents/{id}` (202 with the purge job), `GET /documents/{id}/jobs`.
+- Jobs and chat: `GET /jobs/{id}`, `POST /chat` (`question`, optional `conversation_id` and `document_ids`).
+- Conversations: `GET /conversations`, `GET /conversations/{id}`.
+- Probes: `GET /health` (liveness) and `GET /ready` (the database answers and its schema is current).
+- Uploads are copied to a temporary file in 1 MB pieces and refused past `max_upload_mb` (413).
+- Every response carries `X-Request-ID`. A client's id is reused only if it looks like one.
+- Errors have one shape, `{"error": {"code", "message", "request_id"}}`. Messages written for users pass through (400, 404, 429); an unexpected error says only that something went wrong (500), and its details go to the log under the request id.
+- `RagService.chat` stores each question and answer, with citations, in one transaction (`db/conversations.py`). The conversation's earlier questions are the follow-up history. Every read takes the user id; until Phase 5 there is one local user.
+- `python -m ragops.api` listens on 127.0.0.1:8000 only (a test enforces it), because there is no login until Phase 5. With Chroma it runs the worker in a thread; with pgvector, run `python -m ragops.worker` next to it.
+
 **Re-ingestion** (for example a new chunker) builds a *new* collection from the stored originals. Both are compared in an evaluation run before the old one is dropped.
 
 ## 4. Query pipeline
@@ -289,7 +300,7 @@ Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, replaced by `db/documents.py` in M4.1; file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
 - **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py` (built in M3.1).
-- **P4:** `db/` with Alembic `migrations/` (built in M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
+- **P4:** `db/` with Alembic `migrations/` (built in M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `api/` and `db/conversations.py` (M4.4), `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.
 - **P7:** `agents/` (state, nodes, graph, budgets).
