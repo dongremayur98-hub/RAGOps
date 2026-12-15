@@ -14,6 +14,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0008](0008-own-evaluation-metrics.md) | Own metrics and validated judges; Ragas optional | Accepted |
 | [0009](0009-observability-jsonl-then-langfuse.md) | JSONL traces, then Langfuse Cloud in Phase 8 | Accepted |
 | [0010](0010-modular-monolith.md) | A modular monolith, no microservices | Accepted |
+| [0011](0011-evaluation-configs-in-toml.md) | Evaluation configs in TOML, read with `tomllib` | Accepted |
 
 ## Template
 

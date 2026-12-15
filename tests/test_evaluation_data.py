@@ -7,11 +7,17 @@ import pytest
 from pydantic import ValidationError
 
 from ragops.evaluation.corpus import CorpusEntry, load_manifest
-from ragops.evaluation.golden import GoldenItem, load_golden_items
+from ragops.evaluation.golden import (
+    GoldenItem,
+    assign_splits,
+    load_golden_items,
+    write_golden_items,
+)
 
 REPO_ROOT = Path(__file__).parent.parent
 MANIFEST_PATH = REPO_ROOT / "eval" / "corpus_manifest.csv"
 GOLDEN_V0_PATH = REPO_ROOT / "eval" / "datasets" / "golden_v0.jsonl"
+GOLDEN_V1_PATH = REPO_ROOT / "eval" / "datasets" / "golden_v1.jsonl"
 VALID_SHA256 = "a" * 64
 
 
@@ -183,3 +189,63 @@ def test_committed_golden_v0_meets_the_plan():
     assert type_counts.get("unanswerable", 0) / len(items) >= 0.15
     assert type_counts.get("table", 0) >= 3
     assert type_counts.get("multi-page", 0) >= 2
+
+
+# --- Dev/test splits and writing golden files ---------------------------------------------
+
+
+def numbered_items(first, last, **overrides):
+    return [
+        make_golden_item(id=f"hr-{number:03d}", **overrides) for number in range(first, last + 1)
+    ]
+
+
+# About 30% of each question type goes to test, chosen by id hash, so reruns agree.
+def test_assign_splits_puts_about_30_percent_of_each_type_in_test():
+    items = numbered_items(1, 10) + numbered_items(11, 14, type="numeric")
+
+    split_items = assign_splits(items)
+
+    factoid_tests = [item for item in split_items[:10] if item.split == "test"]
+    numeric_tests = [item for item in split_items[10:] if item.split == "test"]
+    assert len(factoid_tests) == 3
+    assert len(numeric_tests) == 1  # 30% of 4, rounded
+    assert [item.split for item in assign_splits(items)] == [item.split for item in split_items]
+
+
+# Adding items later must never move an existing item between dev and test: a test item
+# that became dev would have been tuned on.
+def test_existing_splits_never_change():
+    first = assign_splits(numbered_items(1, 10))
+
+    second = assign_splits(first + numbered_items(11, 20))
+
+    assert [item.split for item in second[:10]] == [item.split for item in first]
+    assert sum(1 for item in second if item.split == "test") == 6
+
+
+def test_write_then_load_gives_the_same_items(tmp_path):
+    items = assign_splits(
+        numbered_items(1, 3, reference_answer="The employer’s notice is due in 5 days.")
+    )
+    path = tmp_path / "golden.jsonl"
+
+    write_golden_items(path, items)
+
+    assert load_golden_items(path) == items
+    assert "employer’s" in path.read_text(encoding="utf-8")  # readable, not ’
+
+
+def test_committed_golden_v1_meets_the_plan():
+    items = load_golden_items(GOLDEN_V1_PATH)
+    by_id = {item.id: item for item in items}
+
+    for item in load_golden_items(GOLDEN_V0_PATH):  # v0 carries over unchanged, plus a split
+        assert by_id[item.id].model_copy(update={"split": None}) == item
+    for item in items:
+        assert item.split in ("dev", "test"), item.id
+        assert item.reviewed, item.id
+    unanswerable = sum(1 for item in items if not item.answerable)
+    test_share = sum(1 for item in items if item.split == "test") / len(items)
+    assert unanswerable / len(items) >= 0.15
+    assert 0.2 <= test_share <= 0.4
