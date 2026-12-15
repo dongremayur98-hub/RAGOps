@@ -8,15 +8,13 @@ Writes eval/runs/<run id>/summary.json (committed) and items.jsonl (ignored by g
 """
 
 import argparse
-import json
 import sys
-from datetime import UTC, datetime
 from pathlib import Path
 
 from ragops.config import Settings
 from ragops.evaluation.golden import GoldenItem, load_golden_items
 from ragops.evaluation.retrieval_metrics import hit_rate_at_k, mean, recall_at_k, reciprocal_rank
-from ragops.ingestion.validation import file_sha256
+from ragops.evaluation.runs import describe_run, indexed_filenames, write_run
 from ragops.service import RagService, build_service
 
 HIT_RATE_KS = (1, 3, 5, 10)
@@ -44,15 +42,6 @@ def averages(rows: list[dict]) -> dict:
         result[name] = None if value is None else round(value, 4)
     result["items"] = len(rows)
     return result
-
-
-# The file names of the documents that are ready, i.e. searchable.
-def indexed_filenames(service: RagService) -> set[str]:
-    filenames = set()
-    for record in service.list_documents():
-        if record.status == "ready":
-            filenames.add(record.filename)
-    return filenames
 
 
 # Searches once per item (one query embedding each) and scores the results against the
@@ -101,33 +90,21 @@ def main() -> int:
     by_type = {}
     for question_type in sorted({row["type"] for row in rows}):
         by_type[question_type] = averages([row for row in rows if row["type"] == question_type])
-    run_id = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-retrieval"
-    summary = {
-        "run_id": run_id,
-        "dataset": str(arguments.dataset),
-        "dataset_sha256": file_sha256(arguments.dataset),
-        "collection": service.vector_index.collection_name,
-        "top_k": arguments.top_k,
-        "embedding_model": settings.embedding_model,
-        "embedding_dimensions": settings.embedding_dimensions,
-        "chunk_size_tokens": settings.chunk_size_tokens,
-        "chunk_overlap_tokens": settings.chunk_overlap_tokens,
-        "unanswerable_items_skipped": len(items) - len(answerable_items),
-        # Runs are comparable only on the same documents: the collection name alone can't tell.
-        "indexed_documents": sorted(indexed_filenames(service)),
-        "items_with_evidence_not_indexed": not_indexed,
-        "overall": averages(rows),
-        "by_type": by_type,
-    }
+    summary = describe_run(service, settings, arguments.dataset, "retrieval")
+    summary.update(
+        {
+            "top_k": arguments.top_k,
+            "unanswerable_items_skipped": len(items) - len(answerable_items),
+            "items_with_evidence_not_indexed": not_indexed,
+            "overall": averages(rows),
+            "by_type": by_type,
+        }
+    )
+    run_folder = write_run(arguments.runs_dir, summary, rows)
 
-    run_folder = arguments.runs_dir / run_id
-    run_folder.mkdir(parents=True, exist_ok=True)
-    (run_folder / "summary.json").write_text(json.dumps(summary, indent=2) + "\n")
-    with open(run_folder / "items.jsonl", "w", encoding="utf-8") as items_file:
-        for row in rows:
-            items_file.write(json.dumps(row) + "\n")
-
-    print(f"run {run_id}: {len(rows)} answerable items, collection {summary['collection']}")
+    print(
+        f"run {summary['run_id']}: {len(rows)} answerable items, collection {summary['collection']}"
+    )
     print("| group | items | hit@1 | hit@3 | hit@5 | hit@10 | recall@5 | recall@10 | MRR |")
     print("|---|---|---|---|---|---|---|---|---|")
     for group_name, values in [("all", summary["overall"]), *by_type.items()]:

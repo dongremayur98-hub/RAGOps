@@ -2,7 +2,7 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: Phase 1 (basic RAG) in progress.** Phase 0's work is merged; its golden questions await review. Ingestion and answering work end to end: PDF validation, page-wise parsing, cleaning, page-bounded chunking, Gemini embeddings (paced and cost-capped), a Chroma vector index, then semantic search, grounded answers with validated page citations, and abstention when the evidence is weak. A Streamlit web UI and retrieval metrics are built; the measured baseline is next, once the whole corpus is indexed.
+> **Status: Phase 1 (basic RAG) in progress.** Phase 0's work is merged; its golden questions await review. Ingestion and answering work end to end: PDF validation, page-wise parsing, cleaning, page-bounded chunking, Gemini embeddings (paced and cost-capped), a Chroma vector index, then semantic search, grounded answers with validated page citations, and abstention when the evidence is weak. A Streamlit web UI, retrieval metrics and an answer evaluation (citation validity, abstention) are built; the measured baseline is next, once the whole corpus is indexed.
 
 ## What it does
 
