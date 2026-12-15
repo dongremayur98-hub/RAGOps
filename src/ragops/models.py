@@ -28,9 +28,45 @@ class ParsedPdf:
 
 
 @dataclass(frozen=True)
+class Chunk:
+    """A piece of one page's text, small enough to embed, with its document's metadata."""
+
+    id: str  # "{document_id}:{page_number}:{chunk_index}", the same on every run
+    document_id: str
+    filename: str
+    title: str
+    page_number: int  # the page this text comes from; a chunk never spans two pages
+    chunk_index: int  # 0-based position of this chunk within its page
+    text: str
+
+
+@dataclass(frozen=True)
 class ValidatedFile:
     """A file that passed every upload check, with the facts the document registry stores."""
 
     sha256: str  # fingerprint of the file's bytes; the same file uploaded twice is detected by it
     size_bytes: int
     page_count: int
+
+
+@dataclass(frozen=True)
+class DocumentRecord:
+    """One row of the document registry: what a document is and how far ingestion got."""
+
+    id: str
+    filename: str  # the name the user uploaded; shown in citations, never used as a path
+    title: str | None
+    sha256: str  # unique: the same file uploaded twice is one document
+    size_bytes: int
+    page_count: int
+    chunk_count: int | None
+    status: str  # uploaded, parsing, chunking, embedding, indexing, ready, failed or deleting
+    error_message: str | None  # why ingestion failed; set only while status is "failed"
+    # How the document was ingested, recorded when it becomes ready.
+    parser_version: str | None
+    chunker_id: str | None
+    embedding_model: str | None
+    embedding_dim: int | None
+    collection_name: str | None
+    created_at: str  # ISO 8601 time in UTC
+    updated_at: str

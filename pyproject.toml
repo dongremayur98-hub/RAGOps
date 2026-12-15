@@ -6,6 +6,7 @@ readme = "README.md"
 authors = [{ name = "Mayur Dongre" }]
 requires-python = ">=3.12"
 dependencies = [
+    "llama-index-core>=0.14.26",
     "pydantic-settings>=2.16.4",
     "pymupdf>=2.2",
 ]

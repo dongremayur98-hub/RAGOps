@@ -98,18 +98,18 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 |---|---|---|---|
 | 1 | Upload | Receive the bytes; reject anything over `MAX_UPLOAD_MB` before reading it all | P1 |
 | 2 | Validate | `.pdf` extension; `%PDF-` magic bytes; opens in PyMuPDF without a password (owner-password-only PDFs are readable and accepted); 1 to `MAX_PAGES` pages; compute sha256. No MIME check: browsers derive it from the extension | P1 (built) |
-| 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe | P1 |
+| 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe. The original is kept as `data/files/<id>/original.pdf`; the user's filename is never used as a path | P1 (registry and file store built; called by the pipeline from M1.3) |
 | 4 | Parse | Text per page with 1-based page numbers, plus the metadata title. A page that fails to read keeps its place with empty text and an error note. Pages with too little text are flagged `needs_ocr` (handled in P6) | P1 (built) |
 | 5 | Metadata | Title, page count, parser name and version. Section headings in P3; tenant and department in P4/P5 | P1 |
 | 6 | Clean | Unicode NFKC, control characters (including NUL) removed, whitespace collapsed inside lines, words split across lines rejoined (only between two lowercase letters, so `12-month` keeps its hyphen), at most one blank line in a row. Never silently drops a page. Repeated headers and footers removed in P3 | P1 (built) |
-| 7 | Chunk | **Chunks never cross a page**, so page citations are exact. Start at 512 tokens with 64 overlap. Ids are `{doc_id}:{page}:{n}`. Document and page metadata is copied to every chunk | P1, tuned in P3 |
+| 7 | Chunk | **Chunks never cross a page**, so page citations are exact. Start at 512 tokens with 64 overlap. Ids are `{doc_id}:{page}:{n}`. Document and page metadata is copied to every chunk by our own code: LlamaIndex's `SentenceSplitter.split_text` only cuts the text. Paragraph separator `\n\n`, matching cleaning | P1 (built), tuned in P3 |
 | 8 | Embed | `title: {title} \| text: {chunk}`, **one `types.Content` per chunk**, 768 dimensions, batched and throttled, retries on 429/5xx, and an **assertion that vectors == chunks** | P1 |
 | 9 | Store vectors | Upsert into the collection `chunks__{model}__{dim}__{chunker}` | P1 (Chroma), P4 (pgvector) |
 | 10 | Mark ready | Record chunk count and timings; set `ready`. Only valid status transitions are allowed | P1 |
 | 11 | Versions | Same bytes deduplicate. New content for the same document is a new version; the "current" pointer switches only when the new version is `ready` | P4 |
-| 12 | Status tracking | `uploaded → parsing → chunking → embedding → indexing → ready`, or `failed(error)` from any stage. P4 adds a jobs table and a worker with retries | P1/P4 |
+| 12 | Status tracking | `uploaded → parsing → chunking → embedding → indexing → ready`, or `failed(error)` from any stage. `failed → parsing` retries; any status can move to `deleting`. Each change is one conditional SQL `UPDATE`, so the check can't race. P4 adds a jobs table and a worker with retries | P1 (state machine built)/P4 |
 
-**Deletion.** Phase 1: mark `deleting`, delete the chunks, the file and the registry row, then verify that 0 chunks remain. Every step is safe to repeat. Phase 4 adds soft delete (hidden from retrieval immediately) plus a purge job. Phase 5 adds audit events and cache invalidation.
+**Deletion.** Phase 1: mark `deleting`, delete the chunks, the file and the registry row, then verify that 0 chunks remain. Every step is safe to repeat. The registry refuses to delete a row unless its status is `deleting` (built), so the row can't disappear while chunks remain. Phase 4 adds soft delete (hidden from retrieval immediately) plus a purge job. Phase 5 adds audit events and cache invalidation.
 
 **Re-ingestion** (for example a new chunker) builds a *new* collection from the stored originals. Both are compared in an evaluation run before the old one is dropped.
 
@@ -170,7 +170,7 @@ sequenceDiagram
 | Agents (P7) | A LangGraph graph whose nodes call service functions | langgraph | Touch the database directly |
 | Observability | JSON logs, traces, cost ledger | stdlib `logging`; Langfuse (P8) | Log document text or secrets |
 
-**Framework boundary** ([ADR-0001](adr/0001-llamaindex-as-component-library.md)). LlamaIndex objects stay inside `ingestion/chunking.py` and `retrieval/keyword.py`. Everything else passes RAGOps' own `Chunk` and `RetrievedChunk` dataclasses. Plain Python is used for fusion, context and prompt building, citation validation, metrics, the status state machine and cost accounting. LangGraph is used only for multi-step agent workflows ([ADR-0002](adr/0002-langgraph-only-in-phase-7.md)).
+**Framework boundary** ([ADR-0001](adr/0001-llamaindex-as-component-library.md)). LlamaIndex objects stay inside `ingestion/chunking.py` and `retrieval/keyword.py`. Chunking uses only `SentenceSplitter.split_text` (string in, strings out), so no LlamaIndex object exists outside one call. Everything else passes RAGOps' own `Chunk` and `RetrievedChunk` dataclasses. Plain Python is used for fusion, context and prompt building, citation validation, metrics, the status state machine and cost accounting. LangGraph is used only for multi-step agent workflows ([ADR-0002](adr/0002-langgraph-only-in-phase-7.md)).
 
 **Configuration** (built). One `Settings` class in `src/ragops/config.py` reads `RAGOPS_*` environment variables and `.env`. It holds model codes, embedding dimensions, chunking, input limits, cost caps, prices and paths, and rejects invalid values at startup. Every setting is documented in `.env.example`.
 
