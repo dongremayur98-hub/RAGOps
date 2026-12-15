@@ -177,6 +177,7 @@ sequenceDiagram
 **Evaluation data** (built). The documents the system is tested on, and the questions with known answers:
 - `eval/corpus_manifest.csv` lists the public PDFs (source URL, license, page count, SHA-256). The PDFs themselves live outside git; `scripts/fetch_corpus.py` downloads them and verifies every hash.
 - `eval/datasets/golden_v0.jsonl` holds the golden items. Each has a question, a reference answer, a type (factoid, table, multi-page, unanswerable and so on) and evidence as file + page + exact quote. Relevance is defined by page, not by chunk, so the set stays valid when chunking changes. `scripts/verify_golden_evidence.py` checks every quote against its page.
+- `eval/datasets/golden_v1.jsonl` (M2.1) holds every v0 item plus new ones, each with a `dev` or `test` split that `assign_splits` sets once and never changes. `evaluation/candidates.py` and `scripts/draft_candidates.py` draft new items from sampled indexed chunks with the generation model, keeping a draft only if its quote is in its chunk. `app/review_app.py` is the review page: an approved draft is added with the next free id and a split. Experiment configs will be TOML ([ADR-0011](adr/0011-evaluation-configs-in-toml.md)).
 - `src/ragops/evaluation/corpus.py` and `golden.py` load and validate both files with pydantic. For example, an unanswerable item must have no evidence, and a multi-page item needs at least two pages.
 
 **Wiring.** Dependencies are constructor arguments:

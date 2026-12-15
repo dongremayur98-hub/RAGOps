@@ -10,31 +10,17 @@ Exits with status 1 if any quote is not found.
 """
 
 import argparse
-import re
 import sys
-import unicodedata
 from pathlib import Path
 
 from ragops.evaluation.corpus import load_manifest
-from ragops.evaluation.golden import load_golden_items
+from ragops.evaluation.golden import load_golden_items, normalize_text
 from ragops.ingestion.cleaning import clean_text
 from ragops.ingestion.pdf_parser import parse_pdf
 
-DEFAULT_DATASET = Path("eval/datasets/golden_v0.jsonl")
+DEFAULT_DATASET = Path("eval/datasets/golden_v1.jsonl")  # holds every golden_v0 item too
 DEFAULT_MANIFEST = Path("eval/corpus_manifest.csv")
 DEFAULT_CORPUS_DIR = Path.home() / "RAGOps-corpus"
-CHARACTER_REPLACEMENTS = {"’": "'", "‘": "'", "“": '"', "”": '"', "–": "-", "—": "-"}
-
-
-# Turns text into a comparable form: same characters, no hyphenation or dot leaders, one case.
-def normalize(text: str) -> str:
-    text = unicodedata.normalize("NFKC", text)
-    for original, replacement in CHARACTER_REPLACEMENTS.items():
-        text = text.replace(original, replacement)
-    text = re.sub(r"(?:\s*\.){3,}", " ", text)  # dot leaders such as "1,000 to 1,999 . . . 850"
-    text = re.sub(r"-\s+", "", text)  # words split across lines: "com-\nmuter" -> "commuter"
-    text = text.replace("-", "")  # so "self-employed" matches however it was split
-    return " ".join(text.split()).lower()
 
 
 # Checks every evidence entry of every item and prints one line per problem.
@@ -68,8 +54,8 @@ def main() -> int:
                 problems += 1
                 continue
             # Checked against cleaned text, which is what chunks will contain.
-            page_text = normalize(clean_text(pages[evidence.page - 1].text))
-            if normalize(evidence.quote) not in page_text:
+            page_text = normalize_text(clean_text(pages[evidence.page - 1].text))
+            if normalize_text(evidence.quote) not in page_text:
                 print(f"  {item.id}: quote not found on {evidence.file} page {evidence.page}")
                 problems += 1
 

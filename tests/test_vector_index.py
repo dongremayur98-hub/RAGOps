@@ -140,3 +140,17 @@ def test_search_with_an_empty_document_filter_returns_nothing(index):
     index.upsert([make_chunk("doc-a", 0)], [[1.0, 0.0, 0.0]])
 
     assert index.search([1.0, 0.0, 0.0], top_k=5, document_ids=[]) == []
+
+
+# Candidate drafting samples from every indexed chunk, so it needs each one's text and place.
+def test_all_chunks_returns_every_chunk_with_text_and_metadata(index):
+    chunks = [make_chunk("doc-a", 0, "First text."), make_chunk("doc-b", 0, "Second text.")]
+    index.upsert(chunks, make_vectors(2))
+
+    found = index.all_chunks()
+
+    assert sorted(found, key=lambda chunk: chunk.id) == sorted(chunks, key=lambda chunk: chunk.id)
+
+
+def test_all_chunks_of_an_empty_collection_is_empty(index):
+    assert index.all_chunks() == []

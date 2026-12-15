@@ -68,7 +68,7 @@ Each phase ends with working software, passing tests and measured results. There
 |---|---|---|
 | 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done, tagged `phase-0` (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion, M1.4 retrieval and answering, M1.5 web UI and M1.6 retrieval metrics built; baseline run next) |
-| 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
+| 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus) |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | — |
 | 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | — |
@@ -118,6 +118,15 @@ uv run python scripts/verify_golden_evidence.py  # check every golden quote is o
 ```
 
 [eval/datasets/golden_v0.jsonl](eval/datasets/golden_v0.jsonl) is the seed golden set: 22 questions with reference answers and evidence (file, page and an exact quote), including questions the corpus cannot answer. Evidence is recorded per page, not per chunk, so the set stays valid when chunking changes.
+
+[eval/datasets/golden_v1.jsonl](eval/datasets/golden_v1.jsonl) is the growing set. It holds every v0 item, and each item has a fixed `dev` or `test` split: tuning uses `dev`, and `test` is kept for end-of-phase decisions. `golden_v0` stays frozen as the Phase 1 baseline set. New items are drafted by the model from indexed chunks and reviewed by a person:
+
+```bash
+uv run python scripts/draft_candidates.py   # one generation call per sampled chunk; resumable
+uv run streamlit run app/review_app.py      # approve, edit or reject each draft
+```
+
+A draft is kept only if its quote is really in its chunk. Approved items are added to `golden_v1.jsonl` with the next free id and a split.
 
 ## License
 

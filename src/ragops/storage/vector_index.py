@@ -84,6 +84,27 @@ class VectorIndex:
         found = self.collection.get(where={"document_id": document_id}, include=[])
         return len(found["ids"])
 
+    # Every chunk in the collection with its text and metadata (no vectors), for sampling
+    # golden-set candidates. ~2,000 chunks of text fit easily in memory.
+    def all_chunks(self) -> list[Chunk]:
+        found = self.collection.get(include=["documents", "metadatas"])
+        chunks = []
+        for chunk_id, text, metadata in zip(
+            found["ids"], found["documents"], found["metadatas"], strict=True
+        ):
+            chunks.append(
+                Chunk(
+                    id=chunk_id,
+                    document_id=metadata["document_id"],
+                    filename=metadata["filename"],
+                    title=metadata["title"],
+                    page_number=metadata["page_number"],
+                    chunk_index=metadata["chunk_index"],
+                    text=text,
+                )
+            )
+        return chunks
+
     # Returns the top_k chunks most similar to the query vector, most similar first.
     # document_ids, when given, limits the search to those documents.
     def search(
