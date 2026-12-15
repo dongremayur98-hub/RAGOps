@@ -64,7 +64,8 @@ class Settings(BaseSettings):
     max_pages: int = Field(default=500, gt=0)
     max_question_chars: int = Field(default=2000, gt=0)
 
-    # Cost and usage caps. Starting values: calibrate in M0.2 against the AI Studio rate limits.
+    # Cost and usage caps. The owner kept these defaults in M0.2 (2026-12-15). Lower them in
+    # .env if your project's limits in AI Studio are smaller.
     max_llm_calls_per_day: int = Field(default=200, gt=0)
     max_embed_requests_per_minute: int = Field(default=30, gt=0)
     daily_budget_usd: float = Field(default=1.0, gt=0)
