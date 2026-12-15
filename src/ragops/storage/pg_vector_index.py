@@ -166,26 +166,26 @@ class PgVectorIndex:
         if chunk_ids is not None:
             query = query.where(ChunkRow.id.in_(list(chunk_ids)))
         query = query.order_by(distance, ChunkRow.id).limit(top_k)
+        results = []
+        # The results are read inside the transaction: its commit expires the loaded rows.
         with Session(self.engine) as session, session.begin():
             # Filters can leave an index scan short of top_k; iterative scans keep reading the
             # HNSW graph until there are enough, in exact distance order (pgvector 0.8+).
             session.execute(text("SET LOCAL hnsw.iterative_scan = strict_order"))
-            rows = session.execute(query).all()
-        results = []
-        for row in rows:
-            chunk = row.ChunkRow
-            results.append(
-                RetrievedChunk(
-                    chunk_id=chunk.id,
-                    document_id=chunk.document_id,
-                    filename=chunk.filename,
-                    title=chunk.title,
-                    page_number=chunk.page_number,
-                    chunk_index=chunk.chunk_index,
-                    text=chunk.text,
-                    similarity=1.0 - float(row.distance),  # cosine distance = 1 - similarity
+            for row in session.execute(query).all():
+                chunk = row.ChunkRow
+                results.append(
+                    RetrievedChunk(
+                        chunk_id=chunk.id,
+                        document_id=chunk.document_id,
+                        filename=chunk.filename,
+                        title=chunk.title,
+                        page_number=chunk.page_number,
+                        chunk_index=chunk.chunk_index,
+                        text=chunk.text,
+                        similarity=1.0 - float(row.distance),  # cosine distance = 1 - similarity
+                    )
                 )
-            )
         return results
 
     # Up to top_k (chunk id, ts_rank score) pairs, best first, for chunks that contain any of
