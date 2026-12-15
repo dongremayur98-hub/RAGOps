@@ -1,11 +1,15 @@
-"""The ingestion pipeline: one PDF in, a ready document with indexed chunks out.
+"""The ingestion pipeline: one PDF in, a ready document version with indexed chunks out.
 
-Stages and statuses: validate → register → parsing → chunking → embedding → indexing → ready.
-Each status change is recorded in the registry, so anyone can see how far a document got.
+It has two halves, so an upload can return before the slow work (M4.3):
+- register_upload validates the file, registers the document (or a new version of one) and
+  keeps the original. Uploading the same file again returns the existing document.
+- ingest_version runs the stages on the stored original, normally inside a worker's job:
+  parsing → chunking → embedding → indexing → ready. Each status change is recorded, so anyone
+  can see how far a version got.
 
-If anything fails after the document is registered, even Ctrl-C, its chunks are removed and
-it is marked failed with the reason, then the error is raised again for the caller.
-Uploading the same file again returns the existing document; a failed one is retried.
+If anything fails after registration, even Ctrl-C, the version's chunks are removed and it is
+marked failed with the reason, then the error is raised again for the caller. A failed version
+is retried by uploading the same file again.
 """
 
 import time
@@ -24,7 +28,7 @@ from ragops.ingestion.pdf_parser import (
     parse_pdf_markdown,
 )
 from ragops.ingestion.validation import validate_pdf
-from ragops.models import Chunk, IngestionResult, PageText, ParsedPdf
+from ragops.models import Chunk, DocumentRecord, PageText, ParsedPdf
 from ragops.storage.chunk_index import ChunkIndex
 from ragops.storage.file_store import FileStore
 
@@ -33,96 +37,102 @@ class IngestionError(Exception):
     """The document was registered but could not be ingested. The message is shown to users."""
 
 
-# Ingests one uploaded file. original_filename is the name the user uploaded; path may be a
-# temporary file. embed_documents turns chunks into vectors (Gemini, or a fake in tests).
-def ingest_file(
+# Validates and registers an upload, and keeps the original if it needs ingesting.
+# document_id, when given, makes the file that document's next version. Returns the record,
+# whether a new document or version was registered, and whether it needs ingesting (new, or a
+# failed one to retry). original_filename is the name the user uploaded; path may be a
+# temporary file.
+def register_upload(
     path: Path,
     original_filename: str,
     *,
     settings: Settings,
     registry: DocumentRepository,
     file_store: FileStore,
-    vector_index: ChunkIndex,
-    embed_documents: Callable[[list[Chunk]], list[list[float]]],
-) -> IngestionResult:
+    document_id: str | None = None,
+) -> tuple[DocumentRecord, bool, bool]:
     # An invalid file raises InvalidFileError here, before anything is stored.
     validated = validate_pdf(path, original_filename, settings.max_upload_mb, settings.max_pages)
-    record, created = registry.create_or_get(original_filename, validated)
-
-    # Ready, in progress or being deleted: hand back the existing document untouched.
-    if not created and record.status != "failed":
-        return IngestionResult(
-            record=record, created=False, ingested=False, empty_pages=0, stage_seconds={}
+    if document_id is None:
+        record, created = registry.create_or_get(original_filename, validated)
+    else:
+        record, created = registry.add_version(document_id, original_filename, validated)
+    if record.deleted_at is not None:
+        raise IngestionError(
+            "this file belongs to a document that is being deleted; upload it again once the"
+            " delete has finished"
         )
-
-    try:
-        empty_pages, stage_seconds = _run_stages(
-            path,
-            record.id,
-            record.filename,
-            settings,
-            registry,
-            file_store,
-            vector_index,
-            embed_documents,
-        )
-    except BaseException as error:  # BaseException, so Ctrl-C is recorded too
-        _record_failure(record.id, error, registry, vector_index)
-        raise
-
-    return IngestionResult(
-        record=registry.get(record.id),
-        created=created,
-        ingested=True,
-        empty_pages=empty_pages,
-        stage_seconds=stage_seconds,
-    )
+    needs_ingest = created or record.status == "failed"
+    if needs_ingest:
+        file_store.save(record.version_id, path)
+    return record, created, needs_ingest
 
 
-# Runs parsing to indexing and marks the document ready. Returns the number of empty pages
-# and the seconds spent in each stage. filename is the registry's name for the document,
-# which stays the name of its first upload.
-def _run_stages(
-    path: Path,
-    document_id: str,
-    filename: str,
+# Ingests one registered version from its stored original and marks it ready, which makes it
+# the document's current version. Returns the number of empty pages and the seconds spent in
+# each stage. embed_documents turns chunks into vectors (Gemini, or a fake in tests).
+def ingest_version(
+    version_id: str,
+    *,
     settings: Settings,
     registry: DocumentRepository,
     file_store: FileStore,
     vector_index: ChunkIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
 ) -> tuple[int, dict[str, float]]:
+    record = registry.get_version(version_id)
+    if record is None:
+        raise IngestionError(f"no document version with id {version_id}")
+    try:
+        return _run_stages(record, settings, registry, file_store, vector_index, embed_documents)
+    except BaseException as error:  # BaseException, so Ctrl-C is recorded too
+        _record_failure(record.id, version_id, error, registry, vector_index)
+        raise
+
+
+# Runs parsing to indexing on the stored original and marks the version ready. The version's
+# file name is the one it was uploaded with.
+def _run_stages(
+    record: DocumentRecord,
+    settings: Settings,
+    registry: DocumentRepository,
+    file_store: FileStore,
+    vector_index: ChunkIndex,
+    embed_documents: Callable[[list[Chunk]], list[list[float]]],
+) -> tuple[int, dict[str, float]]:
+    document_id = record.id
+    version_id = record.version_id
     stage_seconds = {}
 
     started = time.perf_counter()
-    registry.update_status(document_id, "parsing")
-    stored_path = file_store.save(document_id, path)
-    title, cleaned_pages, empty_pages = read_clean_pages(stored_path, filename, settings)
+    registry.update_status(version_id, "parsing")
+    stored_path = file_store.path_for(version_id)
+    title, cleaned_pages, empty_pages = read_clean_pages(stored_path, record.filename, settings)
     stage_seconds["parsing"] = time.perf_counter() - started
 
     started = time.perf_counter()
-    registry.update_status(document_id, "chunking")
-    chunks = make_chunks(document_id, filename, title, cleaned_pages, settings)
+    registry.update_status(version_id, "chunking")
+    chunks = make_chunks(document_id, version_id, record.filename, title, cleaned_pages, settings)
     stage_seconds["chunking"] = time.perf_counter() - started
 
     started = time.perf_counter()
-    registry.update_status(document_id, "embedding")
+    registry.update_status(version_id, "embedding")
     vectors = embed_documents(chunks)
     stage_seconds["embedding"] = time.perf_counter() - started
 
     started = time.perf_counter()
-    registry.update_status(document_id, "indexing")
-    vector_index.delete_document(document_id)  # leftovers of an earlier failed attempt
+    registry.update_status(version_id, "indexing")
+    vector_index.delete_version(document_id, version_id)  # leftovers of a failed attempt
     vector_index.upsert(chunks, vectors)
-    indexed_count = vector_index.count(document_id)
+    indexed_count = vector_index.count(document_id, version_id)
     if indexed_count != len(chunks):
         raise IngestionError(
-            f"the index holds {indexed_count} chunks for this document; expected {len(chunks)}"
+            f"the index holds {indexed_count} chunks for this version; expected {len(chunks)}"
         )
     stage_seconds["indexing"] = time.perf_counter() - started
 
     registry.mark_ready(
-        document_id,
+        version_id,
         title=title,
         chunk_count=len(chunks),
         parser_version=parser_version(settings),
@@ -166,9 +176,15 @@ def read_clean_pages(
     return title, cleaned_pages, empty_pages
 
 
-# Splits the cleaned pages into chunks; a document with no text at all is an error.
+# Splits the cleaned pages into chunks whose ids start with the version id; a document with
+# no text at all is an error.
 def make_chunks(
-    document_id: str, filename: str, title: str, pages: list[PageText], settings: Settings
+    document_id: str,
+    version_id: str,
+    filename: str,
+    title: str,
+    pages: list[PageText],
+    settings: Settings,
 ) -> list[Chunk]:
     chunks = chunk_pages(
         document_id,
@@ -178,30 +194,37 @@ def make_chunks(
         settings.chunk_size_tokens,
         settings.chunk_overlap_tokens,
         settings.chunker,
+        version_id=version_id,
     )
     if not chunks:
         raise IngestionError("no extractable text (scanned PDF?)")
     return chunks
 
 
-# Removes the document's chunks and marks it failed. Each step is best effort: if one fails
-# (for example the document was moved to "deleting" meanwhile), a note is added to the
+# Removes the version's chunks and marks it failed. Each step is best effort: if one fails
+# (for example the version was moved to "deleting" meanwhile), a note is added to the
 # original error instead of replacing it, so the caller still sees what went wrong first.
 def _record_failure(
     document_id: str,
+    version_id: str,
     error: BaseException,
     registry: DocumentRepository,
     vector_index: ChunkIndex,
 ) -> None:
-    message = type(error).__name__
-    if str(error):
-        message += f": {error}"
-
+    message = error_summary(error)
     try:
-        vector_index.delete_document(document_id)
+        vector_index.delete_version(document_id, version_id)
     except Exception as cleanup_error:
         error.add_note(f"Removing the chunks also failed: {cleanup_error!r}")
     try:
-        registry.update_status(document_id, "failed", message)
+        registry.update_status(version_id, "failed", message)
     except Exception as cleanup_error:
         error.add_note(f"Marking the document failed also failed: {cleanup_error!r}")
+
+
+# "RuntimeError: quota exhausted": the error's type and message, as stored and shown.
+def error_summary(error: BaseException) -> str:
+    message = type(error).__name__
+    if str(error):
+        message += f": {error}"
+    return message

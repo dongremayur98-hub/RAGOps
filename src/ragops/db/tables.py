@@ -53,6 +53,14 @@ def utc_now() -> datetime:
     return datetime.now(UTC)
 
 
+# A stored time as ISO 8601 text in UTC. SQLite gives times back without a timezone; they
+# were written in UTC, so UTC is attached.
+def iso_utc(moment: datetime) -> str:
+    if moment.tzinfo is None:
+        moment = moment.replace(tzinfo=UTC)
+    return moment.astimezone(UTC).isoformat()
+
+
 # SQL for "column IN (...)" checks; the values are our own constants.
 def _one_of(column: str, values: tuple[str, ...]) -> str:
     return f"{column} IN ({', '.join(repr(value) for value in values)})"

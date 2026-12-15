@@ -278,3 +278,80 @@ def test_import_copies_the_old_registry_once(database_engine, tmp_path):
 # Without an old registry file there is nothing to import.
 def test_import_without_an_old_file_does_nothing(database_engine, tmp_path):
     assert import_old_registry(database_engine, tmp_path / "missing.sqlite3") == 0
+
+
+# A new upload for an existing document becomes its next version; until that version is
+# ready, the old one stays current.
+def test_add_version_numbers_versions_and_keeps_the_old_one_current(registry):
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    move_to(registry, first.id, "ready")
+
+    second, created = registry.add_version(first.id, "leave-2027.pdf", make_validated("b" * 64))
+
+    assert created is True
+    assert second.id == first.id
+    assert second.version_no == 2
+    assert second.version_id != first.id
+    assert second.status == "uploaded"
+    assert second.filename == "leave-2027.pdf"
+    assert second.current_version_id == first.id
+    assert registry.get(first.id).version_id == second.version_id  # get shows the newest
+    assert registry.get_version(first.id).status == "ready"
+    assert registry.version_ids(first.id) == [first.id, second.version_id]
+    assert registry.superseded_version_ids(first.id) == []
+
+
+# The same file again, as any document's version, is returned instead of a new version.
+def test_add_version_of_a_known_file_returns_it(registry):
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+
+    again, created = registry.add_version(first.id, "copy.pdf", make_validated("a" * 64))
+
+    assert created is False
+    assert again.version_id == first.id
+    assert registry.version_ids(first.id) == [first.id]
+
+
+def test_add_version_needs_a_live_document(registry):
+    with pytest.raises(DocumentNotFoundError):
+        registry.add_version("no-such-id", "x.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    registry.soft_delete(record.id)
+    with pytest.raises(DocumentNotFoundError):
+        registry.add_version(record.id, "x.pdf", make_validated("b" * 64))
+
+
+# Once the new version is ready it is current, and the old one is superseded. The old row is
+# removed only after it is marked "deleting"; the current version's row never is.
+def test_ready_new_version_supersedes_the_old_one(registry):
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    move_to(registry, first.id, "ready")
+    second, _ = registry.add_version(first.id, "leave-2027.pdf", make_validated("b" * 64))
+
+    move_to(registry, second.version_id, "ready")
+
+    assert registry.get(first.id).current_version_id == second.version_id
+    assert registry.superseded_version_ids(first.id) == [first.id]
+    with pytest.raises(InvalidStatusTransitionError):
+        registry.delete_version(first.id)  # not marked "deleting" yet
+    registry.update_status(second.version_id, "deleting")
+    with pytest.raises(InvalidStatusTransitionError):
+        registry.delete_version(second.version_id)  # the current version
+    registry.update_status(first.id, "deleting")
+    registry.delete_version(first.id)
+    registry.delete_version(first.id)  # already gone is fine
+    assert registry.version_ids(first.id) == [second.version_id]
+
+
+# A soft delete hides the document from the list at once; get still finds it, marked.
+def test_soft_delete_hides_from_the_list(registry):
+    kept, _ = registry.create_or_get("kept.pdf", make_validated("a" * 64))
+    deleted, _ = registry.create_or_get("gone.pdf", make_validated("b" * 64))
+
+    registry.soft_delete(deleted.id)
+    registry.soft_delete(deleted.id)  # twice is fine
+
+    assert [record.id for record in registry.list_documents()] == [kept.id]
+    assert registry.get(deleted.id).deleted_at is not None
+    with pytest.raises(DocumentNotFoundError):
+        registry.soft_delete("no-such-id")

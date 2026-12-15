@@ -15,8 +15,12 @@ class ChunkIndex(Protocol):
 
     Searches (search, keyword_search, get_chunks, all_chunks) see the chunks retrieval may use.
     pgvector checks this in each query: only chunks of a document's current version, and never
-    of a deleted document. Chroma can't join tables; the pipeline and delete keep it equal by
-    removing chunks of failed and deleted documents. count sees every stored chunk.
+    of a deleted document. Chroma can't join tables; the pipeline and the purge job keep it
+    close by removing chunks of failed, replaced and deleted versions.
+    shortcut: with Chroma, a deleted document stays findable until its purge job runs, and a
+    new version's chunks and the old one's are both found between the new one's indexing and
+    the old one's removal (moments, in one job); use pgvector where that matters.
+    count sees every stored chunk.
     """
 
     # Names the setup the vectors belong to (model, dimensions, chunker).
@@ -28,8 +32,11 @@ class ChunkIndex(Protocol):
     # Removes every chunk of one document; nothing to remove is fine.
     def delete_document(self, document_id: str) -> None: ...
 
-    # Counts stored chunks, in the whole collection or of one document.
-    def count(self, document_id: str | None = None) -> int: ...
+    # Removes the chunks of one version of a document; nothing to remove is fine.
+    def delete_version(self, document_id: str, version_id: str) -> None: ...
+
+    # Counts stored chunks: in the whole collection, of one document, or of one of its versions.
+    def count(self, document_id: str | None = None, version_id: str | None = None) -> int: ...
 
     # Every searchable chunk, with text and metadata, no vectors.
     def all_chunks(self) -> list[Chunk]: ...

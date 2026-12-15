@@ -31,13 +31,19 @@ class ParsedPdf:
 class Chunk:
     """A piece of one page's text, small enough to embed, with its document's metadata."""
 
-    id: str  # "{document_id}:{page_number}:{chunk_index}", the same on every run
+    id: str  # "{version_id}:{page_number}:{chunk_index}", the same on every run
     document_id: str
     filename: str
     title: str
     page_number: int  # the page this text comes from; a chunk never spans two pages
     chunk_index: int  # 0-based position of this chunk within its page
     text: str
+
+
+# The document version a chunk belongs to: chunk ids are "{version id}:{page}:{n}". A first
+# version's id is its document's id, so chunks made before versions existed read the same.
+def version_id_of(chunk_id: str) -> str:
+    return chunk_id.rsplit(":", 2)[0]
 
 
 @dataclass(frozen=True)
@@ -73,7 +79,8 @@ class ValidatedFile:
 
 @dataclass(frozen=True)
 class DocumentRecord:
-    """One row of the document registry: what a document is and how far ingestion got."""
+    """A document with one of its versions (normally the newest): what it is and how far that
+    version's ingestion got."""
 
     id: str
     filename: str  # the name the user uploaded; shown in citations, never used as a path
@@ -92,6 +99,36 @@ class DocumentRecord:
     collection_name: str | None
     created_at: str  # ISO 8601 time in UTC
     updated_at: str
+    version_id: str  # the version described above; the first version's id is the document's
+    version_no: int  # 1 for the first upload, then 2, 3, ... for new versions
+    current_version_id: str | None  # the ready version retrieval uses; None until one is ready
+    deleted_at: str | None  # set by a delete: hidden at once, purged by a job
+
+
+@dataclass(frozen=True)
+class JobRecord:
+    """One background job: ingest a document version, or purge a deleted document."""
+
+    id: str
+    kind: str  # "ingest" or "purge"
+    status: str  # queued, running, succeeded or failed
+    document_id: str
+    document_version_id: str | None  # the version to ingest; None for a purge
+    attempts: int  # how many times a worker has started it
+    max_attempts: int
+    last_error: str | None
+    run_after: str  # ISO 8601 time in UTC; a retry waits until then
+    created_at: str
+    updated_at: str
+
+
+@dataclass(frozen=True)
+class Submission:
+    """What an upload did: the document (or its new version) and the job that will ingest it."""
+
+    record: DocumentRecord
+    created: bool  # a new document or version was registered
+    job: JobRecord | None  # None when there is nothing to ingest (a ready or busy file)
 
 
 @dataclass(frozen=True)

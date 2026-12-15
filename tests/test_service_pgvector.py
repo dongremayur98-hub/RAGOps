@@ -6,6 +6,7 @@ import pytest
 
 from ragops.config import Settings
 from ragops.db.documents import DocumentRepository
+from ragops.db.jobs import JobQueue
 from ragops.logging_setup import TraceWriter
 from ragops.models import Chunk
 from ragops.service import RagService
@@ -35,6 +36,7 @@ def pg_service(tmp_path, fake_embedder, fake_llm):
         generate_json=fake_llm.generate_json,
         vector_index=PgVectorIndex(engine, "chunks__test__768__sentence-512-64", 768),
         registry=DocumentRepository(engine),
+        jobs=JobQueue(engine, lease_seconds=1800, retry_seconds=30),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
@@ -66,3 +68,19 @@ def test_delete_removes_chunks_and_rows(pg_service, make_pdf):
     assert pg_service.vector_index.count(document_id) == 0
     assert pg_service.registry.get(document_id) is None
     assert pg_service.retrieve(LEAVE_TEXT)[0] == []
+
+
+# On pgvector the switch is atomic: the new version is found the moment it is ready, and the
+# old version's chunks are gone once its job finishes.
+def test_a_new_version_replaces_the_old_one(pg_service, make_pdf):
+    first = pg_service.ingest(make_pdf([LEAVE_TEXT], filename="v1.pdf"), "leave.pdf")
+    document_id = first.record.id
+
+    second = pg_service.ingest(
+        make_pdf([FORM_TEXT], filename="v2.pdf"), "leave-2027.pdf", document_id=document_id
+    )
+
+    assert second.record.current_version_id == second.record.version_id
+    assert pg_service.vector_index.count(document_id, document_id) == 0
+    retrieved = pg_service.retrieve(FORM_TEXT)[0]
+    assert [chunk.text for chunk in retrieved] == [FORM_TEXT]
