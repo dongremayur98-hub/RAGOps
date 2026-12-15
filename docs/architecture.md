@@ -1,0 +1,269 @@
+# RAGOps architecture
+
+A living overview of how RAGOps fits together. It describes the target design and marks what exists today. The reasons behind each major choice are in the [ADRs](adr/README.md).
+
+> **Built so far (Phase 0):** the project scaffold, typed configuration (`src/ragops/config.py`) and CI. Everything else on this page is planned, and the phase that builds it is named.
+
+## 1. What RAGOps does
+
+Organizations upload documents (PDF first, then DOCX and Markdown). RAGOps parses, cleans, chunks, embeds and indexes them, keeping **provenance** (document, version, page or section). Users ask questions and get answers that:
+- come only from documents they are **allowed to see**
+- carry citations that are **checked automatically**
+- **abstain** when the evidence is weak, instead of guessing
+
+Four properties drive the design:
+1. **Measurable:** every quality change is an experiment against a golden dataset.
+2. **Secure:** authorization is enforced in the database *before* retrieval, never by the prompt.
+3. **Honest:** citations are validated, and retrieved text is treated as untrusted data.
+4. **Operable:** structured logs and traces, cost caps, retries, timeouts, health checks and CI.
+
+## 2. System overview
+
+### 2.1 Target architecture (Phase 5 onward)
+
+```mermaid
+flowchart LR
+  subgraph Clients
+    UI["Streamlit UI"]
+    EXT["Other API clients"]
+  end
+  subgraph App["ragops package (modular monolith)"]
+    API["FastAPI: auth, validation, rate limits"]
+    SVC["RagService: ask / ingest / delete"]
+    RET["Authorized retrieval: vector + keyword + fusion + rerank"]
+    GEN["Generation + citation validation"]
+    AG["LangGraph agent (complex questions only, P7)"]
+    WRK["Ingestion worker process"]
+    ING["Ingestion pipeline"]
+    EVAL["Evaluation runner (offline)"]
+  end
+  subgraph Data
+    PG[("PostgreSQL + pgvector: tenants, users, ACLs, documents, chunks, vectors, keyword index, jobs, audit, conversations")]
+    FS[("File store: originals + extracted assets")]
+  end
+  subgraph External
+    GEM["Gemini API: embeddings + generation"]
+    RR["Reranker (API or local)"]
+    LF["Langfuse Cloud (P8)"]
+  end
+  UI --> API
+  EXT --> API
+  API --> SVC
+  SVC --> RET
+  RET --> PG
+  RET --> RR
+  SVC --> GEN
+  GEN --> GEM
+  SVC --> AG
+  AG --> RET
+  AG --> GEN
+  WRK --> ING
+  ING --> FS
+  ING --> GEM
+  ING --> PG
+  EVAL --> SVC
+  SVC -.-> LF
+```
+
+It is a **modular monolith** ([ADR-0010](adr/0010-modular-monolith.md)): one package, `ragops`. In Phases 1–3 a Streamlit UI calls it directly. From Phase 4, an API process and an ingestion-worker process run the same code against one PostgreSQL database.
+
+### 2.2 What Phase 1 builds
+
+```mermaid
+flowchart LR
+  ST["Streamlit app"] --> RS["RagService"]
+  RS --> ING["ingest_file()"]
+  RS --> ASK["ask()"]
+  ING --> VAL["validate"]
+  VAL --> PDF["PyMuPDF: text per page"]
+  PDF --> CLN["clean"]
+  CLN --> CHK["LlamaIndex SentenceSplitter (per page)"]
+  CHK --> EMB["google-genai: gemini-embedding-2, 768 dims"]
+  EMB --> CHR[("Chroma PersistentClient")]
+  ING --> REG[("SQLite document registry")]
+  ING --> FILES[("data/files: originals")]
+  ASK --> QE["embed query"]
+  QE --> CHR
+  CHR --> CTX["context builder + abstention gate"]
+  CTX --> LLM["google-genai: Flash-Lite, structured JSON"]
+  LLM --> CIT["citation validator"]
+  CIT --> ST
+```
+
+## 3. Ingestion pipeline
+
+Every stage is safe to retry: chunk ids are deterministic and writes are upserts.
+
+| # | Stage | What happens | Phase |
+|---|---|---|---|
+| 1 | Upload | Receive the bytes; reject anything over `MAX_UPLOAD_MB` before reading it all | P1 |
+| 2 | Validate | `%PDF-` magic bytes; extension and MIME type agree; opens in PyMuPDF; not encrypted; at most `MAX_PAGES`; compute sha256 | P1 |
+| 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe | P1 |
+| 4 | Parse | Text per page with 1-based page numbers, plus title and author. Pages with too little text are flagged `needs_ocr` (handled in P6) | P1 |
+| 5 | Metadata | Title, page count, parser name and version. Section headings in P3; tenant and department in P4/P5 | P1 |
+| 6 | Clean | Unicode NFKC, rejoin hyphenated line breaks, collapse whitespace, strip NUL characters. Never silently drops a page. Repeated headers and footers removed in P3 | P1 |
+| 7 | Chunk | **Chunks never cross a page**, so page citations are exact. Start at 512 tokens with 64 overlap. Ids are `{doc_id}:{page}:{n}`. Document and page metadata is copied to every chunk | P1, tuned in P3 |
+| 8 | Embed | `title: {title} \| text: {chunk}`, **one `types.Content` per chunk**, 768 dimensions, batched and throttled, retries on 429/5xx, and an **assertion that vectors == chunks** | P1 |
+| 9 | Store vectors | Upsert into the collection `chunks__{model}__{dim}__{chunker}` | P1 (Chroma), P4 (pgvector) |
+| 10 | Mark ready | Record chunk count and timings; set `ready`. Only valid status transitions are allowed | P1 |
+| 11 | Versions | Same bytes deduplicate. New content for the same document is a new version; the "current" pointer switches only when the new version is `ready` | P4 |
+| 12 | Status tracking | `uploaded → parsing → chunking → embedding → indexing → ready`, or `failed(error)` from any stage. P4 adds a jobs table and a worker with retries | P1/P4 |
+
+**Deletion.** Phase 1: mark `deleting`, delete the chunks, the file and the registry row, then verify that 0 chunks remain. Every step is safe to repeat. Phase 4 adds soft delete (hidden from retrieval immediately) plus a purge job. Phase 5 adds audit events and cache invalidation.
+
+**Re-ingestion** (for example a new chunker) builds a *new* collection from the stored originals. Both are compared in an evaluation run before the old one is dropped.
+
+## 4. Query pipeline
+
+| # | Stage | Phase | Notes |
+|---|---|---|---|
+| 1 | Receive question | P1 | Plus conversation id and an optional document filter |
+| 2 | Validate | P1 | Non-empty, at most 2,000 characters, control characters stripped, cost and rate caps checked (fail loudly) |
+| 3 | Understand the query | P1 → P3 → P7 | P1 uses the current question only (history is shown but not used). P3 rewrites follow-ups into standalone questions. P7 routes simple vs complex |
+| 4 | Transform (rewrite, multi-query, HyDE) | P3 | Adopted only if evaluation shows a gain worth the extra LLM call |
+| 5 | Choose strategy | P3/P7 | `vector`, `bm25`, `hybrid_rrf` or `hybrid_rrf_rerank`; router to the agent in P7 |
+| 6 | Semantic search | P1 | Query embedded as `task: search result \| query: …`; top-k with filters |
+| 7 | Keyword search (BM25) | P3/P4 | Catches exact codes, names and numbers that embeddings miss |
+| 8 | Hybrid fusion | P3 | Reciprocal Rank Fusion (k=60) or relative-score fusion, in our own `fusion.py` |
+| 9 | Authorization filters | P1/P5 | P1: optional document filter. P5: a **required `AccessContext`** becomes SQL WHERE plus Row-Level Security inside each search, plus a post-filter assertion |
+| 10 | Rerank | P3 | Top 30 → top 6. If the reranker fails, skip it and flag the answer |
+| 11 | Select context | P1/P3 | Dedupe, order, fit a ~6k-token budget. **Abstention gate:** if the best score is below a threshold (calibrated in P2), skip the LLM call |
+| 12 | Build the prompt | P1 | Rules first (benefits from implicit caching), then numbered `<source id="S1" file="…" page="…">` blocks marked as untrusted data, then the question |
+| 13 | Generate | P1 | Structured output `{answer_found, sentences: [{text, source_ids}]}`; explicit thinking level, timeout and retries; token usage goes to a cost ledger |
+| 14 | Validate citations | P1/P2 | Deterministic: cited ids ⊆ provided ids, and every sentence is cited. Invalid citations are removed and the answer flagged. P2 adds a judge check that each source supports its sentence |
+| 15 | Return the answer | P1 | Rendered as **plain text**, with sources (file, page), a retrieved-context inspector and the trace id |
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant API as FastAPI (P4+)
+  participant S as RagService
+  participant R as Retrieval
+  participant DB as Postgres + pgvector
+  participant G as Gemini
+  U->>API: question + token
+  API->>API: authenticate, rate-limit, validate
+  API->>S: ask(question, AccessContext)
+  S->>G: embed query
+  S->>R: search(query, query_vector, AccessContext)
+  R->>DB: vector top-k WHERE allowed (RLS on)
+  R->>DB: keyword top-k WHERE allowed (RLS on)
+  R->>R: RRF fusion, rerank, token budget
+  S->>G: generate from numbered untrusted sources
+  G-->>S: JSON answer with source ids
+  S->>S: validate citations, record cost and trace
+  S-->>API: answer, citations, trace_id
+  API-->>U: response
+```
+
+## 5. Components and boundaries
+
+| Component | Owns | Libraries | Must never |
+|---|---|---|---|
+| UI (Streamlit) | Presentation and session state | streamlit; httpx from P4 | Contain business logic, or call the database or an SDK directly |
+| API (P4) | HTTP, authentication, request validation, rate limits, error mapping | fastapi, pydantic | Contain retrieval logic |
+| `RagService` | Use cases: ingest, list, delete, ask; wiring | plain Python | Import streamlit or fastapi |
+| Ingestion | Parse, clean, chunk, embed, store | PyMuPDF, LlamaIndex node parsers, google-genai | Let LlamaIndex objects escape `chunking.py` |
+| Retrieval | Search, fusion, rerank, filters | chromadb / SQL, LlamaIndex `BM25Retriever`, cohere | Return chunks without an `AccessContext` (from P5) |
+| Generation | Prompts, LLM call, citations, abstention | google-genai | Trust retrieved text as instructions |
+| Evaluation | Datasets, metrics, judges, experiment runs | own code; optional ragas | Be imported by the app at runtime |
+| Agents (P7) | A LangGraph graph whose nodes call service functions | langgraph | Touch the database directly |
+| Observability | JSON logs, traces, cost ledger | stdlib `logging`; Langfuse (P8) | Log document text or secrets |
+
+**Framework boundary** ([ADR-0001](adr/0001-llamaindex-as-component-library.md)). LlamaIndex objects stay inside `ingestion/chunking.py` and `retrieval/keyword.py`. Everything else passes RAGOps' own `Chunk` and `RetrievedChunk` dataclasses. Plain Python is used for fusion, context and prompt building, citation validation, metrics, the status state machine and cost accounting. LangGraph is used only for multi-step agent workflows ([ADR-0002](adr/0002-langgraph-only-in-phase-7.md)).
+
+**Configuration** (built). One `Settings` class in `src/ragops/config.py` reads `RAGOPS_*` environment variables and `.env`. It holds model codes, embedding dimensions, chunking, input limits, cost caps, prices and paths, and rejects invalid values at startup. Every setting is documented in `.env.example`.
+
+**Wiring.** Dependencies are constructor arguments:
+- `RagService(settings, embed_documents, embed_query, generate_json, vector_index, registry, file_store)`
+- `build_service(settings)` creates the real implementations; tests pass fakes
+- no DI framework, and no abstract base class until a second implementation exists (Chroma vs pgvector in P4)
+
+## 6. Data
+
+### 6.1 Phases 1–3: SQLite registry + Chroma ([ADR-0003](adr/0003-vector-store-chroma-then-pgvector.md))
+
+- **SQLite `documents` table** (stdlib `sqlite3`): the source of truth for which documents exist and their state. Columns include `id`, `filename`, `title`, `sha256` (UNIQUE), `page_count`, `chunk_count`, `status` (CHECK constraint on the allowed values), `error_message`, `parser_version`, `chunker_id`, `embedding_model`, `embedding_dim`, `collection_name` and timestamps.
+- **Chroma collection** `chunks__{model}__{dim}__{chunker}`: a **rebuildable index**, never the source of truth. Each record holds the id `{doc_id}:{page}:{n}`, the embedding, the text and flat metadata (`document_id`, `filename`, `title`, `page_number`, `chunk_index`, `content_sha256`, `parser_version`, `ingested_at`).
+- **Files:** originals under `data/files/<doc_id>/`. The whole `data/` folder is ignored by git.
+
+### 6.2 Phase 4 onward: PostgreSQL + pgvector, one system of record
+
+```mermaid
+erDiagram
+  TENANTS ||--o{ USERS : has
+  TENANTS ||--o{ GROUPS : has
+  USERS ||--o{ USER_GROUPS : member_of
+  GROUPS ||--o{ USER_GROUPS : includes
+  TENANTS ||--o{ DOCUMENTS : owns
+  DOCUMENTS ||--o{ DOCUMENT_VERSIONS : has
+  DOCUMENTS ||--o{ DOCUMENT_ACL : grants
+  DOCUMENT_VERSIONS ||--o{ CHUNKS : split_into
+  DOCUMENT_VERSIONS ||--o{ DOCUMENT_ASSETS : contains
+  DOCUMENT_VERSIONS ||--o{ INGESTION_JOBS : processed_by
+  USERS ||--o{ CONVERSATIONS : starts
+  CONVERSATIONS ||--o{ MESSAGES : contains
+  MESSAGES ||--o{ MESSAGE_CITATIONS : cites
+  CHUNKS ||--o{ MESSAGE_CITATIONS : cited_in
+  TENANTS ||--o{ AUDIT_EVENTS : records
+```
+
+Key points (the full column list is designed in Phase 4):
+- **`tenant_id` on every table from day one**, with a single default tenant until Phase 5.
+- **`chunks`** holds the text, page range, `embedding vector(768)` with an HNSW cosine index, and a generated `tsvector` with a GIN index for keyword search.
+- **`document_versions`** carries UNIQUE(`tenant_id`, `sha256`) for deduplication, plus parser, chunker and embedding versions.
+- **`document_acl`** grants read, write or admin to a user, group or tenant (Phase 5).
+- **`ingestion_jobs`** is the worker's queue, claimed with `FOR UPDATE SKIP LOCKED`.
+- **`audit_events`** is insert-only (Phase 5). **`usage_ledger`** records calls, tokens and cost per day, tenant and model.
+
+**Migrating from Chroma** means re-ingesting from the stored originals into pgvector, then running the same evaluation on both and switching only within tolerance (±2 Hit Rate@5 points).
+
+## 7. Security model
+
+The full threat model is written in Phase 5 (`docs/threat-model.md`). The principles hold from Phase 1:
+
+- **Containment over filtering.** Prompt filters cannot fully stop prompt injection, so RAGOps limits what an injection can do: basic RAG has no tools or side effects, and access is decided before retrieval.
+- **Authorization before retrieval** (Phase 5). Every retrieval function requires an `AccessContext`. It becomes a SQL pre-filter on readable document versions, with **Row-Level Security** underneath (`FORCE ROW LEVEL SECURITY`, policy on `tenant_id`). The app's database role owns no tables and has no `BYPASSRLS`; migrations run as a separate owner role.
+- **Tenant isolation:** a shared schema with `tenant_id` plus Row-Level Security, not a schema or database per tenant.
+- **Untrusted text.** Retrieved text is wrapped in numbered `<source>` blocks marked as data. Answers are rendered as plain text, which blocks exfiltration through markdown images and links.
+- **Secrets.** Keys are `SecretStr` (built), `.env` is ignored by git (built), and keys and document text are never logged.
+- **Free-tier data rule.** On Gemini's free tier Google uses the content sent, so only public documents are uploaded until billing is enabled.
+- **Proof, not assumption.** From Phase 5, a canary suite (documents with unique secret strings in other tenants) checks every path for leaks: vector, keyword, fusion, rerank, citations, history, cache, logs and traces.
+
+## 8. Reliability and observability
+
+- **Timeouts and retries** on every external call: retries only on 429/5xx, with exponential backoff and jitter, at most 3–5 attempts, always set explicitly (the Gemini SDK does not retry by default).
+- **Idempotency:** deterministic chunk ids and upserts make every ingestion stage safe to retry.
+- **Graceful degradation:** reranker down → skip and flag; LLM down → return the retrieved sources with "generation unavailable".
+- **Budgets:** per-question token and cost limits, daily caps, and per-run agent budgets (P7).
+- **Health checks** (P4): `/health/live` and `/health/ready`. Probes never call Gemini.
+- **Logs and traces** ([ADR-0009](adr/0009-observability-jsonl-then-langfuse.md)): JSON logs with a `trace_id`, and one JSONL trace record per question. Langfuse Cloud with masking in Phase 8.
+- **Caching only when measured:** an embedding cache in P3, an exact-match answer cache in P8 keyed by tenant, ACL set, question, index version and config.
+
+## 9. Repository layout
+
+Built today:
+
+```
+RAGOps/
+├── .github/workflows/ci.yml   # lint, format check, offline tests
+├── docs/                      # this file and the ADRs
+├── src/ragops/
+│   ├── __init__.py
+│   └── config.py              # Settings
+├── tests/
+│   └── test_config.py
+├── .env.example               # every setting, documented
+├── pyproject.toml             # dependencies, ruff and pytest config
+└── uv.lock                    # exact versions of every package
+```
+
+Each phase adds only what it builds. Planned modules:
+- **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (golden, retrieval_metrics). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, eval_retrieval).
+- **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
+- **P3:** `retrieval/` keyword, fusion, rerank, query_transform and context; `storage/embedding_cache.py`.
+- **P4:** `db/` with Alembic `migrations/`, `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
+- **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
+- **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.
+- **P7:** `agents/` (state, nodes, graph, budgets).
+- **P8:** `observability/` (tracing, costs), caching, rate limits, `Dockerfile`, `docs/runbook.md`.

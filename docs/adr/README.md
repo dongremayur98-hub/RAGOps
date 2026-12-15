@@ -1,0 +1,42 @@
+# Architecture Decision Records
+
+Each ADR records one important decision: the context, what we chose, what we rejected and why, and what would make us revisit it. ADRs are never rewritten to change history. A changed decision gets a new ADR that supersedes the old one.
+
+| ADR | Decision | Status |
+|---|---|---|
+| [0001](0001-llamaindex-as-component-library.md) | LlamaIndex as a component library, not a framework | Accepted |
+| [0002](0002-langgraph-only-in-phase-7.md) | LangGraph only in Phase 7, for routed complex questions | Accepted |
+| [0003](0003-vector-store-chroma-then-pgvector.md) | Chroma for Phases 1–3, then PostgreSQL + pgvector | Accepted |
+| [0004](0004-gemini-as-llm-provider.md) | Gemini through google-genai 3.x | Accepted (API surface pending M0.2) |
+| [0005](0005-embedding-model-gemini-embedding-2.md) | `gemini-embedding-2` at 768 dimensions | Accepted |
+| [0006](0006-pdf-parser-pymupdf.md) | PyMuPDF as the PDF parser | Accepted |
+| [0007](0007-streamlit-ui.md) | Streamlit as the UI through Phase 7 | Accepted |
+| [0008](0008-own-evaluation-metrics.md) | Own metrics and validated judges; Ragas optional | Accepted |
+| [0009](0009-observability-jsonl-then-langfuse.md) | JSONL traces, then Langfuse Cloud in Phase 8 | Accepted |
+| [0010](0010-modular-monolith.md) | A modular monolith, no microservices | Accepted |
+
+## Template
+
+Copy this for a new ADR, numbered next in sequence (`NNNN-short-title.md`).
+
+```markdown
+# NNNN. Title stating the decision
+
+- **Status:** Proposed | Accepted | Superseded by NNNN
+- **Date:** YYYY-MM-DD
+
+## Context
+What forces the decision: requirements, constraints, verified facts.
+
+## Decision
+What we chose, stated plainly.
+
+## Alternatives considered
+Each option, and why it lost.
+
+## Consequences
+What gets easier, what gets harder, and what it costs.
+
+## Revisit when
+The concrete conditions that would reopen the decision, and how to migrate.
+```
