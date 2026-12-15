@@ -1,0 +1,35 @@
+[project]
+name = "ragops"
+version = "0.1.0"
+description = "Enterprise RAG platform: grounded, cited, measured and access-controlled answers over documents."
+readme = "README.md"
+authors = [{ name = "Mayur Dongre" }]
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic-settings>=2.16.4",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.7,<0.13.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.7",
+]
+
+[tool.pytest]
+testpaths = ["tests"]
+# Turns on all of pytest's strictness checks, including rejecting unregistered markers.
+strict = true
+markers = [
+    "live: calls a real external API and needs RAGOPS_GEMINI_API_KEY; run by hand with pytest -m live",
+]
+
+[tool.ruff]
+line-length = 100
+
+[tool.ruff.lint]
+# Defaults (E, F) plus warnings (W), import sorting (I), likely bugs (B) and modern syntax (UP).
+select = ["E", "F", "W", "I", "B", "UP"]

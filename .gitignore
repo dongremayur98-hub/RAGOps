@@ -221,3 +221,10 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# RAGOps
+# Uploaded documents, the registry and vector indexes stay local.
+data/
+.chroma/
+# Per-question eval results can quote document text; only run summaries are committed.
+eval/runs/*/items.jsonl

@@ -1,2 +1,96 @@
 # RAGOps
-Enterprise RAG Platform
+
+**An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
+
+> **Status: Phase 0 (foundation) in progress.** The project scaffold, typed configuration and CI are in place. There is no RAG functionality yet.
+
+## What it does
+
+Organizations upload documents: PDF first, then DOCX and Markdown. RAGOps parses, cleans, chunks, embeds and indexes them. Each chunk keeps its **provenance**: the document, its version, and the page or section it came from.
+
+Users ask questions in plain language and get answers that:
+- come **only from documents they are allowed to see**
+- carry citations that are **validated automatically**
+- say "I don't know" (**abstain**) when the evidence is weak, instead of guessing
+
+## Why
+
+Enterprise knowledge sits in long documents. Naive document chatbots:
+- hallucinate
+- cite sources that don't support their claims
+- leak documents across teams
+- can't prove their quality or what they cost
+
+RAGOps is built to fix each of these.
+
+## Design principles
+
+1. **Measurable.** Every change is an experiment against a golden dataset. Each run records retrieval metrics, answer metrics, latency, cost and a snapshot of the configuration.
+2. **Secure.** Authorization happens in the database *before* retrieval: SQL filters, Row-Level Security, tenant isolation and an audit trail. Prompts are never trusted to enforce access.
+3. **Honest.** Citations are checked, the system abstains when the evidence is weak, and retrieved text is treated as untrusted data.
+4. **Operable.** Structured logs and traces, cost caps, retries, timeouts, health checks, CI and a deployment pipeline.
+
+## How it works
+
+```mermaid
+flowchart LR
+  U["User"] --> API["API / UI"]
+  API --> RET["Authorized retrieval<br/>vector + keyword + fusion + rerank"]
+  RET --> DB[("PostgreSQL + pgvector")]
+  API --> GEN["Generation +<br/>citation validation"]
+  GEN --> LLM["Gemini API"]
+  W["Ingestion worker"] --> DB
+  W --> LLM
+```
+
+It is a **modular monolith**: one Python package, `ragops`.
+- **Phases 1–3:** a Streamlit UI calls the package directly. Storage is Chroma for vectors and SQLite for the document registry.
+- **Phase 4 onward:** a FastAPI process and an ingestion-worker process share one PostgreSQL + pgvector database. That database is the single system of record.
+
+## Stack
+
+| Area | Choice |
+|---|---|
+| Language and tooling | Python 3.12, uv, ruff, pytest, GitHub Actions |
+| LLM and embeddings | Gemini via `google-genai` (called directly) |
+| Parsing | PyMuPDF, later python-docx |
+| Chunking and BM25 | LlamaIndex, used as a component library only |
+| Storage | Chroma + SQLite (P1–P3), then PostgreSQL 17 + pgvector (P4+) |
+| API and UI | Streamlit (P1), FastAPI (P4) |
+| Agents | LangGraph, for complex questions only (P7) |
+| Observability | JSON logs (P1), Langfuse Cloud (P8) |
+
+## Roadmap
+
+Each phase ends with working software, passing tests and measured results. There are no dates: a phase is done when its acceptance criteria pass.
+
+| Phase | Goal | Status |
+|---|---|---|
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config and CI done) |
+| 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | — |
+| 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
+| 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
+| 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | — |
+| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | — |
+| 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |
+| 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
+| 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | — |
+
+## Getting started
+
+You need [uv](https://docs.astral.sh/uv/). It installs Python 3.12 and every dependency for you.
+
+```bash
+uv sync                       # creates .venv and installs the exact locked versions
+cp .env.example .env          # then put your Gemini API key in .env
+uv run pytest -m "not live"   # offline tests, the same suite CI runs
+uv run ruff check . && uv run ruff format --check .
+```
+
+Every setting is documented in [.env.example](.env.example). An invalid or misspelled setting stops the app at startup with a message naming the problem.
+
+> While RAGOps runs on Gemini's free tier, upload **public documents only**: Google may use free-tier inputs to improve its products.
+
+## License
+
+None yet; the repo is private. PyMuPDF is AGPL-3.0, so if this repo goes public it will use an AGPL-compatible license.
