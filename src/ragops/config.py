@@ -140,6 +140,16 @@ class Settings(BaseSettings):
     # With pgvector, keyword search is PostgreSQL full-text search instead of BM25.
     vector_store: Literal["chroma", "pgvector"] = "chroma"
 
+    # Background jobs (M4.3). A job is tried up to job_max_attempts times, waiting
+    # job_retry_seconds before the first retry and twice as long before each next one.
+    job_max_attempts: int = Field(default=3, ge=1, le=10)
+    job_retry_seconds: float = Field(default=30.0, gt=0)
+    # A running job not finished within this long is taken over by another worker. Long
+    # enough for a big PDF whose embeddings are paced by the per-minute limit.
+    job_lease_seconds: float = Field(default=1800.0, ge=60)
+    # How long an idle worker waits before looking for new jobs again.
+    worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")
     def check_chunk_overlap_is_smaller_than_chunk_size(self):

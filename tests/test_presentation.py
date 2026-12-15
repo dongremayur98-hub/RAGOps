@@ -46,6 +46,10 @@ def make_record(status="ready", error_message=None):
         collection_name=None,
         created_at="2026-12-15T10:00:00+00:00",
         updated_at="2026-12-15T10:00:00+00:00",
+        version_id="d",
+        version_no=1,
+        current_version_id="d" if status == "ready" else None,
+        deleted_at=None,
     )
 
 

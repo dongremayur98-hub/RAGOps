@@ -10,8 +10,8 @@ from sqlalchemy.orm import Session
 
 from ragops.db.documents import DocumentRepository
 from ragops.db.tables import Document, utc_now
-from ragops.models import Chunk, ValidatedFile
-from ragops.storage.pg_vector_index import PgVectorIndex, or_query, version_id_of
+from ragops.models import Chunk, ValidatedFile, version_id_of
+from ragops.storage.pg_vector_index import PgVectorIndex, or_query
 from ragops.storage.vector_index import VectorIndex
 
 COLLECTION = "chunks__test__768__sentence-512-64"
@@ -165,6 +165,33 @@ def test_get_chunks_and_all_chunks(store):
     assert [chunk.text for chunk in found] == ["two"]
     assert store.index.get_chunks([]) == []
     assert {chunk.chunk_index for chunk in store.index.all_chunks()} == {0, 1}
+
+
+# One version's chunks can be counted and removed without touching another version's.
+def test_count_and_delete_one_version(store):
+    document_id = add_document(store, "a")
+    new_version, _ = store.documents.add_version(
+        document_id, "v2.pdf", ValidatedFile(sha256="c" * 64, size_bytes=10, page_count=3)
+    )
+    new_chunk = Chunk(
+        id=f"{new_version.version_id}:1:0",
+        document_id=document_id,
+        filename="v2.pdf",
+        title="Policy",
+        page_number=1,
+        chunk_index=0,
+        text="new text",
+    )
+    store.index.upsert([make_chunk(document_id, 0, "old text"), new_chunk], [axis(0), axis(1)])
+
+    assert store.index.count(document_id, document_id) == 1
+    assert store.index.count(document_id, new_version.version_id) == 1
+
+    store.index.delete_version(document_id, document_id)
+    store.index.delete_version(document_id, document_id)  # repeating is safe
+
+    assert store.index.count(document_id) == 1
+    assert store.index.count(document_id, new_version.version_id) == 1
 
 
 # Keyword search catches exact codes, and leaves out chunks with none of the words.

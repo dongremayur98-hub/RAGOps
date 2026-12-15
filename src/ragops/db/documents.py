@@ -6,14 +6,18 @@ the database tables of ragops.db.tables (SQLite by default, PostgreSQL when conf
 - status only changes along allowed paths, checked and changed in one UPDATE, so two
   requests can't both pass the check and then both write.
 
-A document's ingestion state lives on its version row. Until versioning arrives (M4.3) every
-document has one version, whose id is the document's id; methods that change status take
-that version id, so callers that pass a document id keep working.
+A document's ingestion state lives on its version rows. The first version's id is the
+document's id, so ids from before versions existed still work. A new version (M4.3) is
+ingested next to the current one; mark_ready switches documents.current_version_id to it in
+the same transaction, and the old version is removed afterwards.
+
+A delete is soft first: deleted_at hides the document from lists and retrieval at once, then a
+purge job removes its chunks, files and rows.
 """
 
 import sqlite3
 import uuid
-from datetime import UTC, datetime
+from datetime import datetime
 from pathlib import Path
 
 from sqlalchemy import Engine, delete, func, select, update
@@ -25,6 +29,7 @@ from ragops.db.tables import (
     VERSION_STATUSES,
     Document,
     DocumentVersion,
+    iso_utc,
     utc_now,
 )
 from ragops.models import DocumentRecord, ValidatedFile
@@ -54,12 +59,9 @@ class InvalidStatusTransitionError(ValueError):
     """The document's current status does not allow this change."""
 
 
-# A stored time as ISO 8601 text in UTC. SQLite gives times back without a timezone; they
-# were written in UTC, so UTC is attached.
-def _iso(moment: datetime) -> str:
-    if moment.tzinfo is None:
-        moment = moment.replace(tzinfo=UTC)
-    return moment.astimezone(UTC).isoformat()
+# Optional times as ISO text.
+def _iso_or_none(moment: datetime | None) -> str | None:
+    return None if moment is None else iso_utc(moment)
 
 
 # The record callers see: the document joined with one of its versions.
@@ -79,8 +81,21 @@ def _record(document: Document, version: DocumentVersion) -> DocumentRecord:
         embedding_model=version.embedding_model,
         embedding_dim=version.embedding_dim,
         collection_name=version.collection_name,
-        created_at=_iso(document.created_at),
-        updated_at=_iso(version.updated_at),
+        created_at=iso_utc(document.created_at),
+        updated_at=iso_utc(version.updated_at),
+        version_id=version.id,
+        version_no=version.version_no,
+        current_version_id=document.current_version_id,
+        deleted_at=_iso_or_none(document.deleted_at),
+    )
+
+
+# Documents joined with every one of their versions, for the rows the where-clause selects.
+def _documents_with_versions(*where):
+    return (
+        select(Document, DocumentVersion)
+        .join(DocumentVersion, DocumentVersion.document_id == Document.id)
+        .where(Document.tenant_id == DEFAULT_TENANT_ID, *where)
     )
 
 
@@ -148,16 +163,128 @@ class DocumentRepository:
         except IntegrityError as error:
             created = False
             insert_error = error
+        return self._by_sha256(validated.sha256, insert_error), created
+
+    # Registers an upload as the next version of an existing document. The same file already
+    # stored (as this or any document's version) is returned instead, with created False.
+    def add_version(
+        self, document_id: str, filename: str, validated: ValidatedFile
+    ) -> tuple[DocumentRecord, bool]:
+        version_id = str(uuid.uuid4())
+        now = utc_now()
+        try:
+            with Session(self.engine) as session, session.begin():
+                document = session.get(Document, document_id)
+                if document is None or document.deleted_at is not None:
+                    raise DocumentNotFoundError(f"no document with id {document_id}")
+                newest = session.scalar(
+                    select(func.max(DocumentVersion.version_no)).where(
+                        DocumentVersion.document_id == document_id
+                    )
+                )
+                session.add(
+                    DocumentVersion(
+                        id=version_id,
+                        document_id=document_id,
+                        tenant_id=DEFAULT_TENANT_ID,
+                        version_no=(newest or 0) + 1,
+                        filename=filename,
+                        sha256=validated.sha256,
+                        size_bytes=validated.size_bytes,
+                        page_count=validated.page_count,
+                        status="uploaded",
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            created = True
+            insert_error = None
+        except IntegrityError as error:
+            created = False
+            insert_error = error
+        return self._by_sha256(validated.sha256, insert_error), created
+
+    # The document and version holding this file. insert_error is raised when there is none:
+    # an insert failed for another reason than a duplicate file.
+    def _by_sha256(self, sha256: str, insert_error: Exception | None) -> DocumentRecord:
         with Session(self.engine) as session:
             row = session.execute(
-                _documents_with_latest_version().where(DocumentVersion.sha256 == validated.sha256)
+                _documents_with_versions(DocumentVersion.sha256 == sha256)
             ).first()
         if row is None:
-            # The insert failed for another reason than a duplicate file.
-            raise insert_error
-        return _record(row.Document, row.DocumentVersion), created
+            raise insert_error or DocumentNotFoundError(f"no version holds file {sha256}")
+        return _record(row.Document, row.DocumentVersion)
 
-    # Returns one document, or None if no document has this id.
+    # One version with its document, or None if no version has this id.
+    def get_version(self, version_id: str) -> DocumentRecord | None:
+        with Session(self.engine) as session:
+            row = session.execute(
+                _documents_with_versions(DocumentVersion.id == version_id)
+            ).first()
+            if row is None:
+                return None
+            return _record(row.Document, row.DocumentVersion)
+
+    # The ids of every version of a document, oldest first.
+    def version_ids(self, document_id: str) -> list[str]:
+        with Session(self.engine) as session:
+            return list(
+                session.scalars(
+                    select(DocumentVersion.id)
+                    .where(DocumentVersion.document_id == document_id)
+                    .order_by(DocumentVersion.version_no)
+                ).all()
+            )
+
+    # The versions older than the current one, which a newer ready version replaced.
+    def superseded_version_ids(self, document_id: str) -> list[str]:
+        with Session(self.engine) as session:
+            current_no = session.scalar(
+                select(DocumentVersion.version_no)
+                .join(Document, Document.current_version_id == DocumentVersion.id)
+                .where(Document.id == document_id)
+            )
+            if current_no is None:
+                return []
+            return list(
+                session.scalars(
+                    select(DocumentVersion.id)
+                    .where(
+                        DocumentVersion.document_id == document_id,
+                        DocumentVersion.version_no < current_no,
+                    )
+                    .order_by(DocumentVersion.version_no)
+                ).all()
+            )
+
+    # Hides a document from lists and retrieval at once; a purge job removes it later.
+    # Deleting a deleted document again changes nothing.
+    def soft_delete(self, document_id: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            document = session.get(Document, document_id)
+            if document is None:
+                raise DocumentNotFoundError(f"no document with id {document_id}")
+            if document.deleted_at is None:
+                document.deleted_at = utc_now()
+                document.updated_at = utc_now()
+
+    # Removes one old version's row, after its chunks and file are gone. It must be marked
+    # "deleting" and must not be the current version. A row already gone is fine.
+    def delete_version(self, version_id: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            version = session.get(DocumentVersion, version_id)
+            if version is None:
+                return
+            document = session.get(Document, version.document_id)
+            if document.current_version_id == version_id or version.status != "deleting":
+                raise InvalidStatusTransitionError(
+                    f"version {version_id} must be marked 'deleting' and not be current before"
+                    " its row is removed"
+                )
+            session.delete(version)
+
+    # Returns one document with its newest version, or None if no document has this id.
+    # A document being deleted is still returned, with deleted_at set.
     def get(self, document_id: str) -> DocumentRecord | None:
         with Session(self.engine) as session:
             row = session.execute(
@@ -167,11 +294,11 @@ class DocumentRepository:
                 return None
             return _record(row.Document, row.DocumentVersion)
 
-    # Returns every document, the most recent upload first.
+    # Returns every document not being deleted, the most recent upload first.
     def list_documents(self) -> list[DocumentRecord]:
         with Session(self.engine) as session:
             rows = session.execute(
-                _documents_with_latest_version().order_by(
+                _documents_with_latest_version(Document.deleted_at.is_(None)).order_by(
                     Document.created_at.desc(), Document.id.desc()
                 )
             ).all()

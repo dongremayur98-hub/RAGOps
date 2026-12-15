@@ -36,7 +36,8 @@ def _markdown_sections(text: str, splitter: SentenceSplitter) -> list[str]:
 # Turns a document's cleaned pages into chunks. Each page is split on its own, so a chunk
 # never spans two pages and its page citation is exact. Empty pages produce no chunks.
 # kind "markdown" expects Markdown pages (pdf_parser.parse_pdf_markdown) and splits at
-# headings first; "sentence" splits plain text by sentences.
+# headings first; "sentence" splits plain text by sentences. Chunk ids start with version_id
+# (default: the document id, which is also its first version's id).
 def chunk_pages(
     document_id: str,
     filename: str,
@@ -45,6 +46,7 @@ def chunk_pages(
     chunk_size: int,
     chunk_overlap: int,
     kind: str = "sentence",
+    version_id: str | None = None,
 ) -> list[Chunk]:
     # Sizes are counted with the splitter's own tokenizer (tiktoken "cl100k"), not Gemini's.
     # The two differ slightly, which is fine for deciding where to cut.
@@ -67,7 +69,7 @@ def chunk_pages(
         for chunk_index, text in enumerate(pieces):
             chunks.append(
                 Chunk(
-                    id=f"{document_id}:{page.page_number}:{chunk_index}",
+                    id=f"{version_id or document_id}:{page.page_number}:{chunk_index}",
                     document_id=document_id,
                     filename=filename,
                     title=title,

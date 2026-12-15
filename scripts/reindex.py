@@ -35,16 +35,17 @@ def reindex(
     settings = service.settings
     totals = {"documents": 0, "already_indexed": 0, "chunks": 0, "uncached_texts": 0}
     totals["stopped_by"] = None
-    for record in service.list_documents():
-        if record.status != "ready":
-            continue
+    for listed in service.list_documents():
+        if listed.current_version_id is None:
+            continue  # no ready version yet
+        record = service.registry.get_version(listed.current_version_id)
         totals["documents"] += 1
-        if service.vector_index.count(record.id) > 0:
+        if service.vector_index.count(record.id, record.version_id) > 0:
             totals["already_indexed"] += 1
             continue
-        stored_path = service.file_store.path_for(record.id)
+        stored_path = service.file_store.path_for(record.version_id)
         title, pages, _empty_pages = read_clean_pages(stored_path, record.filename, settings)
-        chunks = make_chunks(record.id, record.filename, title, pages, settings)
+        chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
         totals["chunks"] += len(chunks)
         if embedding_cache is not None:
             texts = {document_text_for_embedding(chunk) for chunk in chunks}
@@ -59,7 +60,7 @@ def reindex(
         except UsageLimitError as error:
             totals["stopped_by"] = f"{record.filename}: {type(error).__name__}: {error}"
             break
-        service.vector_index.delete_document(record.id)
+        service.vector_index.delete_version(record.id, record.version_id)
         service.vector_index.upsert(chunks, vectors)
         print(f"indexed {record.filename}: {len(chunks)} chunks")
     return totals

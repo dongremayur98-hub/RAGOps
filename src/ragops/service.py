@@ -2,8 +2,10 @@
 
 The UI and the scripts call RagService and never the modules behind it. Its parts arrive as
 constructor arguments, so tests can pass fakes (for example a FakeEmbedder for Gemini).
-Use cases: ingest, ask (and retrieve, its search step; ask_with_details for evaluation),
-list_documents and delete_document.
+Use cases: submit (an upload, ingested by a job) and ingest (submit, then run that job at
+once), ask (and retrieve, its search step; ask_with_details for evaluation), list_documents,
+request_delete (hide now, purge in a job) and delete_document (both at once), and
+run_next_job for workers.
 """
 
 import hashlib
@@ -17,12 +19,26 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ragops.config import Settings
-from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
+from ragops.db.documents import DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
+from ragops.db.jobs import JobQueue
 from ragops.generation.answer import answer_question
-from ragops.ingestion.pipeline import ingest_file, settings_chunker_id
+from ragops.ingestion.pipeline import (
+    error_summary,
+    ingest_version,
+    register_upload,
+    settings_chunker_id,
+)
 from ragops.logging_setup import TraceWriter, trace_id_var
-from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, RetrievedChunk
+from ragops.models import (
+    Answer,
+    Chunk,
+    DocumentRecord,
+    IngestionResult,
+    JobRecord,
+    RetrievedChunk,
+    Submission,
+)
 from ragops.providers.gemini import GeminiProvider, build_client
 from ragops.retrieval.context import expand_with_neighbors
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
@@ -49,6 +65,9 @@ _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
 # Earlier questions used to make a follow-up standalone: the last few are enough.
 MAX_HISTORY_QUESTIONS = 5
 
+# The worker name for jobs a caller runs itself (ingest, delete_document) instead of a worker.
+INLINE_WORKER = "inline"
+
 
 class InvalidQuestionError(ValueError):
     """The question is empty or too long. The message is shown to the user."""
@@ -67,6 +86,7 @@ class RagService:
         generate_json: Callable,
         vector_index: ChunkIndex,
         registry: DocumentRepository,
+        jobs: JobQueue,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
@@ -81,36 +101,156 @@ class RagService:
         self.traces = traces
         self.vector_index = vector_index
         self.registry = registry
+        self.jobs = jobs
         self.file_store = file_store
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
 
-    # Ingests one uploaded file; see ingestion/pipeline.py for the stages.
-    def ingest(self, path: Path, original_filename: str) -> IngestionResult:
-        return ingest_file(
+    # Registers an upload and queues the job that ingests it; a worker runs the job.
+    # document_id, when given, makes the file that document's next version. A file that is
+    # already ready or being ingested gets no new job. max_attempts defaults to
+    # settings.job_max_attempts.
+    def submit(
+        self,
+        path: Path,
+        original_filename: str,
+        document_id: str | None = None,
+        max_attempts: int | None = None,
+    ) -> Submission:
+        record, created, needs_ingest = register_upload(
             path,
             original_filename,
             settings=self.settings,
             registry=self.registry,
             file_store=self.file_store,
-            vector_index=self.vector_index,
-            embed_documents=self.embed_documents,
+            document_id=document_id,
+        )
+        job = None
+        if needs_ingest:
+            attempts = max_attempts or self.settings.job_max_attempts
+            job = self.jobs.enqueue("ingest", record.id, record.version_id, attempts)
+        return Submission(record=record, created=created, job=job)
+
+    # Ingests one uploaded file now (scripts, the Streamlit page, tests): submits it, then runs
+    # its job here instead of waiting for a worker. One attempt: a failure is raised to the
+    # caller, who decides whether to upload again. See ingestion/pipeline.py for the stages.
+    def ingest(
+        self, path: Path, original_filename: str, document_id: str | None = None
+    ) -> IngestionResult:
+        submission = self.submit(path, original_filename, document_id, max_attempts=1)
+        record = submission.record
+        claimed = None
+        if submission.job is not None:
+            claimed = self.jobs.claim(INLINE_WORKER, job_id=submission.job.id)
+        if claimed is None:  # nothing to ingest
+            return IngestionResult(
+                record=record,
+                created=submission.created,
+                ingested=False,
+                empty_pages=0,
+                stage_seconds={},
+            )
+        empty_pages, stage_seconds = self._run_job(claimed, INLINE_WORKER)
+        return IngestionResult(
+            record=self.registry.get_version(record.version_id),
+            created=submission.created,
+            ingested=True,
+            empty_pages=empty_pages,
+            stage_seconds=stage_seconds,
         )
 
-    # Every document, the most recent upload first.
+    # Every document not being deleted, the most recent upload first.
     def list_documents(self) -> list[DocumentRecord]:
         return self.registry.list_documents()
 
-    # Deletes a document completely: chunks, stored file, then the registry row. It is marked
-    # "deleting" first, so it can't be half-deleted silently; every step is safe to repeat.
+    # Hides a document from lists and retrieval at once and queues the job that removes its
+    # chunks, files and rows. Raises DocumentNotFoundError for an unknown id.
+    def request_delete(self, document_id: str) -> JobRecord:
+        self.registry.soft_delete(document_id)
+        return self.jobs.enqueue("purge", document_id, None, self.settings.job_max_attempts)
+
+    # Deletes a document completely now: hides it, then runs its purge job here.
     def delete_document(self, document_id: str) -> None:
-        if self.registry.get(document_id) is None:
-            raise DocumentNotFoundError(f"no document with id {document_id}")
-        self.registry.update_status(document_id, "deleting")
+        job = self.request_delete(document_id)
+        claimed = self.jobs.claim(INLINE_WORKER, job_id=job.id)
+        if claimed is not None:
+            self._run_job(claimed, INLINE_WORKER)
+
+    # Claims and runs the oldest due job, for a worker. Returns the job as claimed, or None
+    # when there was nothing to do. A failed job is recorded (and retried later), not raised.
+    def run_next_job(self, worker_id: str) -> JobRecord | None:
+        claimed = self.jobs.claim(worker_id)
+        if claimed is None:
+            return None
+        try:
+            self._run_job(claimed, worker_id)
+        except Exception:
+            pass  # _run_job logged it and recorded it on the job
+        return claimed
+
+    # Runs a claimed job and records the outcome on it. Returns (empty pages, stage seconds)
+    # for an ingest job. Errors are recorded, then raised again.
+    def _run_job(self, job: JobRecord, worker_id: str) -> tuple[int, dict[str, float]]:
+        fields = {"job_id": job.id, "kind": job.kind, "document_id": job.document_id}
+        try:
+            if job.kind == "ingest":
+                outcome = self._run_ingest(job)
+            else:
+                self._purge_document(job.document_id)
+                outcome = (0, {})
+        except BaseException as error:  # BaseException: Ctrl-C still leaves the job retryable
+            logger.warning("job failed", extra={"fields": {**fields, "error": repr(error)}})
+            try:
+                self.jobs.fail(job.id, worker_id, error_summary(error))
+            except Exception as record_error:
+                error.add_note(f"Recording the job's failure also failed: {record_error!r}")
+            raise
+        self.jobs.succeed(job.id, worker_id)
+        logger.info("job succeeded", extra={"fields": fields})
+        return outcome
+
+    # Ingests the job's version, unless it is ready already (a retry after a crash) or its
+    # document is being deleted; then removes the versions it replaced.
+    def _run_ingest(self, job: JobRecord) -> tuple[int, dict[str, float]]:
+        record = self.registry.get_version(job.document_version_id)
+        if record is None or record.deleted_at is not None:
+            return 0, {}  # deleted meanwhile: nothing left to do
+        outcome = (0, {})
+        if record.status != "ready":
+            outcome = ingest_version(
+                record.version_id,
+                settings=self.settings,
+                registry=self.registry,
+                file_store=self.file_store,
+                vector_index=self.vector_index,
+                embed_documents=self.embed_documents,
+            )
+        self._remove_superseded_versions(job.document_id)
+        return outcome
+
+    # Removes every version older than the document's current one: chunks, file, then row.
+    # Each step is safe to repeat.
+    def _remove_superseded_versions(self, document_id: str) -> None:
+        for version_id in self.registry.superseded_version_ids(document_id):
+            self.registry.update_status(version_id, "deleting")
+            self.vector_index.delete_version(document_id, version_id)
+            self.file_store.delete(version_id)
+            remaining = self.vector_index.count(document_id, version_id)
+            if remaining != 0:  # keep the row ("deleting"), so the removal can be repeated
+                raise RuntimeError(f"{remaining} chunks of version {version_id} remain")
+            self.registry.delete_version(version_id)
+
+    # Removes a deleted document completely: every version is marked "deleting", then the
+    # chunks and stored files go, and the rows last. Every step is safe to repeat.
+    def _purge_document(self, document_id: str) -> None:
+        version_ids = self.registry.version_ids(document_id)
+        for version_id in version_ids:
+            self.registry.update_status(version_id, "deleting")
         self.vector_index.delete_document(document_id)
-        self.file_store.delete(document_id)
+        for version_id in version_ids:
+            self.file_store.delete(version_id)
         remaining = self.vector_index.count(document_id)
-        if remaining != 0:  # keep the row (still "deleting"), so the delete can be repeated
+        if remaining != 0:  # keep the rows ("deleting"), so the purge can be repeated
             raise RuntimeError(f"{remaining} chunks of document {document_id} remain")
         self.registry.delete(document_id)
 
@@ -425,6 +565,7 @@ def build_service(settings: Settings) -> RagService:
         generate_json=provider.generate_json,
         vector_index=vector_index,
         registry=DocumentRepository(engine),
+        jobs=JobQueue(engine, settings.job_lease_seconds, settings.job_retry_seconds),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),

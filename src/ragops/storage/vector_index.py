@@ -13,7 +13,7 @@ from pathlib import Path
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 
-from ragops.models import Chunk, RetrievedChunk
+from ragops.models import Chunk, RetrievedChunk, version_id_of
 from ragops.retrieval.keyword import keyword_search as bm25_search
 
 
@@ -79,10 +79,27 @@ class VectorIndex:
     def delete_document(self, document_id: str) -> None:
         self.collection.delete(where={"document_id": document_id})
 
-    # Counts the chunks in the whole collection, or of one document.
-    def count(self, document_id: str | None = None) -> int:
+    # The ids of one version's chunks: the document's chunk ids that start with the version id.
+    def _version_chunk_ids(self, document_id: str, version_id: str) -> list[str]:
+        found = self.collection.get(where={"document_id": document_id}, include=[])
+        chunk_ids = []
+        for chunk_id in found["ids"]:
+            if version_id_of(chunk_id) == version_id:
+                chunk_ids.append(chunk_id)
+        return chunk_ids
+
+    # Removes the chunks of one version of a document.
+    def delete_version(self, document_id: str, version_id: str) -> None:
+        chunk_ids = self._version_chunk_ids(document_id, version_id)
+        if chunk_ids:
+            self.collection.delete(ids=chunk_ids)
+
+    # Counts the chunks in the whole collection, of one document, or of one of its versions.
+    def count(self, document_id: str | None = None, version_id: str | None = None) -> int:
         if document_id is None:
             return self.collection.count()
+        if version_id is not None:
+            return len(self._version_chunk_ids(document_id, version_id))
         found = self.collection.get(where={"document_id": document_id}, include=[])
         return len(found["ids"])
 

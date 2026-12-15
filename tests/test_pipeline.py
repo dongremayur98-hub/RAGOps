@@ -8,8 +8,9 @@ import pytest
 from ragops.config import Settings
 from ragops.db.documents import DocumentRepository
 from ragops.ingestion.pdf_parser import PARSER_VERSION
-from ragops.ingestion.pipeline import IngestionError, ingest_file
+from ragops.ingestion.pipeline import IngestionError, ingest_version, register_upload
 from ragops.ingestion.validation import InvalidFileError
+from ragops.models import IngestionResult
 from ragops.storage.file_store import FileStore
 from ragops.storage.vector_index import VectorIndex
 
@@ -29,15 +30,31 @@ def parts(tmp_path, fake_embedder, sqlite_engine):
     file_store = FileStore(tmp_path / "files")
     vector_index = VectorIndex(tmp_path / "chroma", COLLECTION)
 
+    # Both halves of the pipeline, as a job runs them right after an upload.
     def ingest(path, original_filename=None, embed_documents=None):
-        return ingest_file(
+        record, created, needs_ingest = register_upload(
             path,
             original_filename or path.name,
             settings=settings,
             registry=registry,
             file_store=file_store,
-            vector_index=vector_index,
-            embed_documents=embed_documents or fake_embedder.embed_documents,
+        )
+        empty_pages, stage_seconds = 0, {}
+        if needs_ingest:
+            empty_pages, stage_seconds = ingest_version(
+                record.version_id,
+                settings=settings,
+                registry=registry,
+                file_store=file_store,
+                vector_index=vector_index,
+                embed_documents=embed_documents or fake_embedder.embed_documents,
+            )
+        return IngestionResult(
+            record=registry.get_version(record.version_id),
+            created=created,
+            ingested=needs_ingest,
+            empty_pages=empty_pages,
+            stage_seconds=stage_seconds,
         )
 
     return SimpleNamespace(
@@ -147,7 +164,7 @@ def test_ctrl_c_marks_failed_and_is_re_raised(parts, make_pdf):
 # A failed document must never have searchable chunks, even if they were already written.
 def test_failure_after_upsert_removes_the_chunks(parts, make_pdf, monkeypatch):
     path = make_pdf(PAGE_TEXTS)
-    monkeypatch.setattr(parts.vector_index, "count", lambda document_id=None: 0)
+    monkeypatch.setattr(parts.vector_index, "count", lambda document_id=None, version_id=None: 0)
 
     with pytest.raises(IngestionError):
         parts.ingest(path)

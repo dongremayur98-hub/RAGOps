@@ -24,18 +24,13 @@ from ragops.db.tables import (
     Document,
     utc_now,
 )
-from ragops.models import Chunk, RetrievedChunk
+from ragops.models import Chunk, RetrievedChunk, version_id_of
 
 UPSERT_BATCH_SIZE = 500
 
 # Letters and digits only. The words are joined into a tsquery, whose own operators
 # (& | ! ( ) : *) must never come from the question.
 _WORD = re.compile(r"[^\W_]+")
-
-
-# The version a chunk belongs to: chunk ids are "{version id}:{page}:{n}".
-def version_id_of(chunk_id: str) -> str:
-    return chunk_id.rsplit(":", 2)[0]
 
 
 # "Form W-4 deductions?" -> "form | w | 4 | deductions" for to_tsquery, or None if no words.
@@ -106,11 +101,24 @@ class PgVectorIndex:
                 )
             )
 
-    # Counts every stored chunk of the collection, or of one document.
-    def count(self, document_id: str | None = None) -> int:
+    # Removes the chunks of one version of a document from this collection.
+    def delete_version(self, document_id: str, version_id: str) -> None:
+        with Session(self.engine) as session, session.begin():
+            session.execute(
+                delete(ChunkRow).where(
+                    ChunkRow.collection_name == self.collection_name,
+                    ChunkRow.document_id == document_id,
+                    ChunkRow.document_version_id == version_id,
+                )
+            )
+
+    # Counts every stored chunk of the collection, of one document, or of one of its versions.
+    def count(self, document_id: str | None = None, version_id: str | None = None) -> int:
         query = select(func.count()).where(ChunkRow.collection_name == self.collection_name)
         if document_id is not None:
             query = query.where(ChunkRow.document_id == document_id)
+        if version_id is not None:
+            query = query.where(ChunkRow.document_version_id == version_id)
         with Session(self.engine) as session:
             return session.scalar(query)
 
