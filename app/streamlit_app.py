@@ -24,6 +24,7 @@ from ragops.presentation import (
     context_heading,
     document_line,
     friendly_error,
+    retrieval_details,
     source_lines,
 )
 from ragops.service import RagService, build_service
@@ -97,8 +98,9 @@ def show_sidebar(service: RagService) -> None:
     st.sidebar.text(f"Spent today: ${spent:.4f} (estimated)")
 
 
-# One question and its answer: sentences, sources, the retrieved context and the trace id.
-def show_turn(question: str, answer: Answer) -> None:
+# One question and its answer: sentences, sources, the retrieved context, how it was
+# answered and the trace id.
+def show_turn(question: str, answer: Answer, details: list[str]) -> None:
     with st.chat_message("user"):
         st.text(question)
     with st.chat_message("assistant"):
@@ -110,6 +112,9 @@ def show_turn(question: str, answer: Answer) -> None:
             for position, chunk in enumerate(answer.sources):
                 st.text(context_heading(position, chunk))
                 st.text(chunk.text)
+        with st.expander("How this was answered"):
+            for line in details:
+                st.text(line)
         st.caption(f"trace {answer.trace_id}")
 
 
@@ -131,15 +136,18 @@ def main() -> None:
     question = st.chat_input("Ask a question about your documents")
     error_message = None
     if question is not None:
-        earlier_questions = [past_question for past_question, _answer in history]
+        earlier_questions = [turn[0] for turn in history]
         try:
-            history.append((question, service.ask(question, history=earlier_questions)))
+            answer, _retrieved, stage_seconds = service.ask_with_details(
+                question, history=earlier_questions
+            )
+            history.append((question, answer, retrieval_details(service.settings, stage_seconds)))
         except Exception as error:
             logger.error("ask failed: %s", type(error).__name__)
             error_message = friendly_error(error)
 
-    for past_question, answer in history:
-        show_turn(past_question, answer)
+    for past_question, answer, details in history:
+        show_turn(past_question, answer, details)
     if error_message is not None:
         st.error(error_message)
 

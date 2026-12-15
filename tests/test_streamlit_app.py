@@ -66,6 +66,8 @@ def test_question_shows_answer_and_sources_as_plain_text(app, fake_service, make
     texts = all_text(app)
     assert "Leave accrues every month. [S1]" in texts
     assert "S1: leave.pdf, page 1" in texts
+    assert "strategy: vector" in texts  # the "How this was answered" panel (M3.5)
+    assert any(text.startswith("total: ") for text in texts)
 
 
 # Model output must never be rendered: a markdown image could leak data through its URL.

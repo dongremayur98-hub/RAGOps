@@ -4,6 +4,7 @@ No Streamlit here, so it is tested on its own. The UI shows these strings with s
 which renders no Markdown and no HTML: model output like ![x](http://...) stays text.
 """
 
+from ragops.config import Settings
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
 from ragops.models import Answer, DocumentRecord, RetrievedChunk
@@ -87,3 +88,26 @@ def friendly_error(error: Exception) -> str:
     if type(error).__name__ in ("ClientError", "ServerError"):  # google-genai API errors
         return "Gemini refused or failed the request (often a rate limit). Try again in a minute."
     return f"Something went wrong ({type(error).__name__}). The details are in the logs."
+
+
+# The retrieval setup and each stage's time, for the "How this was answered" panel (M3.5).
+def retrieval_details(settings: Settings, stage_seconds: dict[str, float]) -> list[str]:
+    lines = [
+        f"strategy: {settings.retrieval_strategy}"
+        + (
+            f" (alpha {settings.fusion_alpha})"
+            if settings.retrieval_strategy == "hybrid_relative"
+            else ""
+        ),
+        f"reranker: {settings.reranker}",
+        f"query transform: {settings.query_transform}",
+        f"context expansion: {settings.context_expansion}",
+        f"chunks: {settings.chunker}-{settings.chunk_size_tokens}-{settings.chunk_overlap_tokens},"
+        f" top {settings.retrieval_top_k}",
+    ]
+    if "rerank_skipped" in stage_seconds:
+        lines.append("reranking was skipped: the reranker failed, so the fused order was kept")
+    for stage, seconds in stage_seconds.items():
+        lines.append(f"{stage}: {seconds:.3f} s")
+    lines.append(f"total: {sum(stage_seconds.values()):.3f} s")
+    return lines
