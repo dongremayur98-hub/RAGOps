@@ -1,7 +1,8 @@
 """The vector index: chunk vectors in Chroma, embedded in this process (ADR-0003).
 
 This is the only module that imports chromadb. The index can always be rebuilt from the
-registry and the stored originals, so it is never the source of truth.
+database and the stored originals, so it is never the source of truth. It has the methods of
+storage/chunk_index.py, like the pgvector index.
 
 Chroma never embeds anything here: we hand it the vectors Gemini made. Passing
 embedding_function=None also stops it from downloading its default ONNX model.
@@ -13,6 +14,7 @@ import chromadb
 from chromadb.config import Settings as ChromaSettings
 
 from ragops.models import Chunk, RetrievedChunk
+from ragops.retrieval.keyword import keyword_search as bm25_search
 
 
 # Names the collection after everything that shapes its vectors, for example
@@ -167,3 +169,14 @@ class VectorIndex:
                 )
             )
         return results
+
+    # Up to top_k (chunk id, BM25 score) pairs, best first. BM25 needs every chunk's text:
+    # it is built over the collection's chunks (of document_ids, when given) on each call.
+    def keyword_search(
+        self, question: str, top_k: int, document_ids: list[str] | None = None
+    ) -> list[tuple[str, float]]:
+        allowed_chunks = []
+        for chunk in self.all_chunks():
+            if document_ids is None or chunk.document_id in document_ids:
+                allowed_chunks.append(chunk)
+        return bm25_search(allowed_chunks, question, top_k)

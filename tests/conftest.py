@@ -165,11 +165,9 @@ def sqlite_engine(tmp_path):
     engine.dispose()
 
 
-# The same empty database on each backend the code supports: SQLite always, and PostgreSQL
-# when RAGOPS_TEST_DATABASE_URL names a server (CI starts one). Each PostgreSQL test starts
-# from an empty schema: every migration is undone, then applied again.
-@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
-def database_engine(request, tmp_path):
+# A migrated, empty PostgreSQL database at RAGOPS_TEST_DATABASE_URL: every migration is
+# undone, then applied again. Skips the test when no server is configured (outside CI).
+def fresh_postgres_engine():
     from alembic import command
 
     from ragops.db.engine import (
@@ -179,9 +177,6 @@ def database_engine(request, tmp_path):
         upgrade_to_head,
     )
 
-    if request.param == "sqlite":
-        yield request.getfixturevalue("sqlite_engine")
-        return
     url = os.environ.get("RAGOPS_TEST_DATABASE_URL")
     if not url:
         # CI always provides a server, so a missing URL there is a broken setup, not a skip.
@@ -195,5 +190,16 @@ def database_engine(request, tmp_path):
         command.downgrade(config, "base")
     upgrade_to_head(engine)
     prepare_database(engine)
+    return engine
+
+
+# The same empty database on each backend the code supports: SQLite always, and PostgreSQL
+# when RAGOPS_TEST_DATABASE_URL names a server (CI starts one).
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def database_engine(request):
+    if request.param == "sqlite":
+        yield request.getfixturevalue("sqlite_engine")
+        return
+    engine = fresh_postgres_engine()
     yield engine
     engine.dispose()

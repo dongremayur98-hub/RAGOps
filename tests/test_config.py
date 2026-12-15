@@ -219,3 +219,29 @@ def test_reranker_rules():
         _env_file=None, gemini_api_key="k", reranker="cohere", cohere_api_key="cohere-secret-123"
     )
     assert "cohere-secret-123" not in repr(settings)  # the Cohere key is a secret too
+
+
+# pgvector needs a PostgreSQL URL and the vector size its column has; the URL is secret.
+def test_vector_store_rules():
+    postgres_url = "postgresql+psycopg://ragops:db-secret-456@localhost:5432/ragops"
+    with pytest.raises(ValidationError, match="PostgreSQL RAGOPS_DATABASE_URL"):
+        Settings(_env_file=None, gemini_api_key="k", vector_store="pgvector")
+    with pytest.raises(ValidationError, match="PostgreSQL RAGOPS_DATABASE_URL"):
+        Settings(
+            _env_file=None,
+            gemini_api_key="k",
+            vector_store="pgvector",
+            database_url="sqlite:///data/ragops.sqlite3",
+        )
+    with pytest.raises(ValidationError, match="768"):
+        Settings(
+            _env_file=None,
+            gemini_api_key="k",
+            vector_store="pgvector",
+            database_url=postgres_url,
+            embedding_dimensions=1536,
+        )
+    settings = Settings(
+        _env_file=None, gemini_api_key="k", vector_store="pgvector", database_url=postgres_url
+    )
+    assert "db-secret-456" not in repr(settings)

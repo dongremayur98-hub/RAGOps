@@ -1,0 +1,14 @@
+# M4.2: keyword search on PostgreSQL full-text search (ts_rank), compared with BM25 (bm25.toml).
+# ADR-0003: if it is clearly worse than BM25, keep an in-memory BM25 per tenant or try a BM25
+# extension for PostgreSQL. Same setup needs as pgvector-parity.toml.
+name = "pgvector-keyword"
+description = "M4.2: keyword search with PostgreSQL full-text search instead of BM25."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+vector_store = "pgvector"
+retrieval_strategy = "bm25"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30

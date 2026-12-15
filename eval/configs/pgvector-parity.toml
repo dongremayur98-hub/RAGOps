@@ -1,0 +1,16 @@
+# M4.2 parity: experiment 1 (vector search) with chunks in PostgreSQL + pgvector.
+# Needs RAGOPS_DATABASE_URL (PostgreSQL) holding the same documents, and the collection built
+# with scripts/reindex.py --config eval/configs/pgvector-parity.toml (vectors come from the
+# embedding cache, so no embedding calls). Switch stores only if Hit@5 stays within 2 points
+# of baseline-vector on the same documents (ADR-0003).
+name = "pgvector-parity"
+description = "M4.2: vector search on pgvector, compared with baseline-vector on Chroma."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+vector_store = "pgvector"
+retrieval_strategy = "vector"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30

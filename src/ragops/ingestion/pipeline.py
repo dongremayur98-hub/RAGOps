@@ -25,8 +25,8 @@ from ragops.ingestion.pdf_parser import (
 )
 from ragops.ingestion.validation import validate_pdf
 from ragops.models import Chunk, IngestionResult, PageText, ParsedPdf
+from ragops.storage.chunk_index import ChunkIndex
 from ragops.storage.file_store import FileStore
-from ragops.storage.vector_index import VectorIndex
 
 
 class IngestionError(Exception):
@@ -42,7 +42,7 @@ def ingest_file(
     settings: Settings,
     registry: DocumentRepository,
     file_store: FileStore,
-    vector_index: VectorIndex,
+    vector_index: ChunkIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
 ) -> IngestionResult:
     # An invalid file raises InvalidFileError here, before anything is stored.
@@ -89,7 +89,7 @@ def _run_stages(
     settings: Settings,
     registry: DocumentRepository,
     file_store: FileStore,
-    vector_index: VectorIndex,
+    vector_index: ChunkIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
 ) -> tuple[int, dict[str, float]]:
     stage_seconds = {}
@@ -191,7 +191,7 @@ def _record_failure(
     document_id: str,
     error: BaseException,
     registry: DocumentRepository,
-    vector_index: VectorIndex,
+    vector_index: ChunkIndex,
 ) -> None:
     message = type(error).__name__
     if str(error):

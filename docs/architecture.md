@@ -223,9 +223,11 @@ erDiagram
   TENANTS ||--o{ AUDIT_EVENTS : records
 ```
 
-Key points. Migration `0001` (M4.1) creates `tenants`, `documents`, `document_versions`, `ingestion_jobs`, `conversations`, `messages` and `message_citations`; `chunks` arrives with pgvector in M4.2, and users, groups, ACLs and audit events in Phase 5.
+Key points. Migration `0001` (M4.1) creates `tenants`, `documents`, `document_versions`, `ingestion_jobs`, `conversations`, `messages` and `message_citations`; `0002` (M4.2) creates `chunks` on PostgreSQL only; users, groups, ACLs and audit events arrive in Phase 5.
+- **Chunk stores** (M4.2): the service, pipeline and scripts depend on the `ChunkIndex` Protocol (`storage/chunk_index.py`), and `vector_store` picks the implementation: `chroma` (`storage/vector_index.py`, BM25 for keywords) or `pgvector` (`storage/pg_vector_index.py`). On pgvector every search joins `documents`, so only chunks of a document's current version, and none of a deleted document, are found; Phase 5 adds the access filter to the same join. Keyword search there is PostgreSQL full-text search (`to_tsvector('english')`, the question's words joined with OR, `ts_rank` normalized by length), not BM25. Filtered HNSW searches run with `hnsw.iterative_scan = strict_order`, so they still return k results in exact order.
+- **Moving to PostgreSQL:** `alembic upgrade head`, then `scripts/copy_database.py` (every row from `data/ragops.sqlite3`, ids and times kept), then `scripts/reindex.py --config eval/configs/pgvector-parity.toml` (chunks rebuilt from the stored originals, vectors from the embedding cache). `pgvector-parity` and `pgvector-keyword` are compared with `baseline-vector` and `bm25`; switch only within ±2 Hit@5 points.
 - **`tenant_id` on every table from day one**, with a single default tenant (`00000000-0000-4000-8000-000000000001`) until Phase 5.
-- **`chunks`** holds the text, page range, `embedding vector(768)` with an HNSW cosine index, and a generated `tsvector` with a GIN index for keyword search.
+- **`chunks`** (built in M4.2) holds the collection name (model, dimensions, chunker; part of the primary key with the chunk id), document and version ids, file name, title, page, position, text, `embedding vector(768)` with an HNSW cosine index (m 16, ef_construction 64), and a generated `tsvector` with a GIN index for keyword search.
 - **`document_versions`** carries UNIQUE(`tenant_id`, `sha256`) for deduplication, plus parser, chunker and embedding versions.
 - **`document_acl`** grants read, write or admin to a user, group or tenant (Phase 5).
 - **`ingestion_jobs`** is the worker's queue, claimed with `FOR UPDATE SKIP LOCKED`.
@@ -285,7 +287,7 @@ Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, replaced by `db/documents.py` in M4.1; file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
 - **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py` (built in M3.1).
-- **P4:** `db/` with Alembic `migrations/` (built in M4.1: `tables.py`, `engine.py`, `documents.py`), `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
+- **P4:** `db/` with Alembic `migrations/` (built in M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` (M4.2), `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.
 - **P7:** `agents/` (state, nodes, graph, budgets).

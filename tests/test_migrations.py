@@ -15,11 +15,21 @@ from ragops.db.engine import (
 )
 from ragops.db.tables import DEFAULT_TENANT_ID, Base, Tenant
 
+# The chunks table exists only on PostgreSQL (with SQLite, chunks live in Chroma).
+POSTGRES_ONLY_TABLES = {"chunks"}
+
 
 # A model change without a migration (or the reverse) shows up as a difference here.
 def test_migrations_match_the_models(database_engine):
+    is_sqlite = database_engine.dialect.name == "sqlite"
+
+    # Leaves PostgreSQL-only tables out of the comparison on SQLite.
+    def include_object(_object, name, type_, _reflected, _compare_to):
+        return not (is_sqlite and type_ == "table" and name in POSTGRES_ONLY_TABLES)
+
     with database_engine.connect() as connection:
-        differences = compare_metadata(MigrationContext.configure(connection), Base.metadata)
+        context = MigrationContext.configure(connection, opts={"include_object": include_object})
+        differences = compare_metadata(context, Base.metadata)
 
     assert differences == []
     head, current = schema_revisions(database_engine)

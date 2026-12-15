@@ -26,7 +26,6 @@ from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, Retrie
 from ragops.providers.gemini import GeminiProvider, build_client
 from ragops.retrieval.context import expand_with_neighbors
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
-from ragops.retrieval.keyword import keyword_search
 from ragops.retrieval.query_transform import (
     QUERY_TRANSFORM_PROMPT_VERSION,
     alternative_queries,
@@ -34,8 +33,10 @@ from ragops.retrieval.query_transform import (
     standalone_question,
 )
 from ragops.retrieval.rerank import CohereReranker, RerankError
+from ragops.storage.chunk_index import ChunkIndex
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.file_store import FileStore
+from ragops.storage.pg_vector_index import PgVectorIndex
 from ragops.storage.usage_ledger import UsageLedger
 from ragops.storage.vector_index import VectorIndex, collection_name
 
@@ -64,7 +65,7 @@ class RagService:
         embed_documents: Callable[[list[Chunk]], list[list[float]]],
         embed_query: Callable[[str], list[float]],
         generate_json: Callable,
-        vector_index: VectorIndex,
+        vector_index: ChunkIndex,
         registry: DocumentRepository,
         file_store: FileStore,
         usage_ledger: UsageLedger,
@@ -278,11 +279,9 @@ class RagService:
     def _fused_ranking(self, question, query_vector, document_ids, stage_seconds):
         settings = self.settings
         started = time.perf_counter()
-        allowed_chunks = []
-        for chunk in self.vector_index.all_chunks():
-            if document_ids is None or chunk.document_id in document_ids:
-                allowed_chunks.append(chunk)
-        keyword_scored = keyword_search(allowed_chunks, question, settings.fusion_candidates)
+        keyword_scored = self.vector_index.keyword_search(
+            question, settings.fusion_candidates, document_ids
+        )
         _add_seconds(stage_seconds, "keyword_search", started)
         if settings.retrieval_strategy == "bm25":
             return keyword_scored
@@ -407,6 +406,10 @@ def build_service(settings: Settings) -> RagService:
         settings.embedding_dimensions,
         settings_chunker_id(settings),
     )
+    if settings.vector_store == "pgvector":
+        vector_index = PgVectorIndex(engine, name, settings.embedding_dimensions)
+    else:
+        vector_index = VectorIndex(data_dir / "chroma", name)
     rerank = None
     if settings.reranker == "cohere":
         rerank = CohereReranker(
@@ -420,7 +423,7 @@ def build_service(settings: Settings) -> RagService:
         embed_documents=provider.embed_documents,
         embed_query=provider.embed_query,
         generate_json=provider.generate_json,
-        vector_index=VectorIndex(data_dir / "chroma", name),
+        vector_index=vector_index,
         registry=DocumentRepository(engine),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,

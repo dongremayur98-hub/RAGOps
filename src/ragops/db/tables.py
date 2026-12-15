@@ -12,8 +12,10 @@ same transaction that marks a new version ready, so results never mix two versio
 
 from datetime import UTC, datetime
 
+from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     DateTime,
     Float,
     ForeignKey,
@@ -23,6 +25,7 @@ from sqlalchemy import (
     Text,
     UniqueConstraint,
 )
+from sqlalchemy.dialects.postgresql import TSVECTOR
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 # The id of the single tenant used until Phase 5 adds real tenants.
@@ -38,6 +41,9 @@ VERSION_STATUSES = (
     "failed",
     "deleting",
 )
+# The vector column's size. HNSW indexes vectors of up to 2,000 dimensions; a different
+# embedding size needs a new migration (and a new collection name, which encodes it).
+CHUNK_VECTOR_DIMENSIONS = 768
 JOB_KINDS = ("ingest", "purge")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
@@ -192,3 +198,43 @@ class MessageCitation(Base):
     page_number: Mapped[int] = mapped_column(Integer)
 
     __table_args__ = (Index("citations_by_message", "message_id"),)
+
+
+class ChunkRow(Base):
+    """One chunk with its vector, in PostgreSQL only (migration 0002, M4.2).
+
+    With a SQLite database the chunks live in Chroma instead. collection_name keeps the
+    setups apart (model, dimensions and chunker), as Chroma's collections do, so one chunk id
+    can appear once per setup. text_search is computed by PostgreSQL from the text.
+    """
+
+    __tablename__ = "chunks"
+
+    collection_name: Mapped[str] = mapped_column(String(300), primary_key=True)
+    id: Mapped[str] = mapped_column(String(120), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    document_id: Mapped[str] = mapped_column(String(36), ForeignKey("documents.id"))
+    document_version_id: Mapped[str] = mapped_column(String(36), ForeignKey("document_versions.id"))
+    filename: Mapped[str] = mapped_column(String(500))
+    title: Mapped[str] = mapped_column(String(500))
+    page_number: Mapped[int] = mapped_column(Integer)
+    chunk_index: Mapped[int] = mapped_column(Integer)
+    text: Mapped[str] = mapped_column(Text)
+    embedding: Mapped[list[float]] = mapped_column(VECTOR(CHUNK_VECTOR_DIMENSIONS))
+    text_search: Mapped[str] = mapped_column(
+        TSVECTOR, Computed("to_tsvector('english', text)", persisted=True)
+    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        # Approximate nearest-neighbour search by cosine distance.
+        Index(
+            "chunks_embedding_hnsw",
+            "embedding",
+            postgresql_using="hnsw",
+            postgresql_with={"m": 16, "ef_construction": 64},
+            postgresql_ops={"embedding": "vector_cosine_ops"},
+        ),
+        Index("chunks_text_search", "text_search", postgresql_using="gin"),
+        Index("chunks_by_document", "collection_name", "document_id"),
+    )
