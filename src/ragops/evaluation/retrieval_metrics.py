@@ -1,7 +1,8 @@
 """Retrieval metrics: did the search find the evidence, and how high did it rank it?
 
-All functions are pure. A result's relevance is decided by the caller (Phase 1: its file
-and page are one of the item's evidence pages). Ranks count from 1.
+All functions are pure. A result's relevance is decided by the caller, with
+evaluation/relevance.py (same file, same page, and at least half the quote's words).
+Ranks count from 1.
 """
 
 
@@ -23,15 +24,29 @@ def reciprocal_rank(relevance: list[bool]) -> float:
     return 0.0
 
 
-# The share of relevant pages found in the first k results. A page found by several chunks
-# counts once.
-def recall_at_k(
-    retrieved_pages: list[tuple[str, int]], relevant_pages: set[tuple[str, int]], k: int
-) -> float:
-    if not relevant_pages:
-        raise ValueError("recall needs at least one relevant page")
-    found_pages = set(retrieved_pages[:k]) & relevant_pages
-    return len(found_pages) / len(relevant_pages)
+# The share of evidence items covered by the first k results. matched_evidence[i] is the set
+# of evidence positions result i matches (relevance.matched_evidence); an item found by
+# several chunks counts once.
+def recall_at_k(matched_evidence: list[set[int]], evidence_count: int, k: int) -> float:
+    if evidence_count <= 0:
+        raise ValueError("recall needs at least one evidence item")
+    covered = set()
+    for matched in matched_evidence[:k]:
+        covered |= matched
+    return len(covered) / evidence_count
+
+
+# The share of the chunks sent to the LLM that are relevant; None when nothing was sent.
+def context_precision(matched_evidence: list[set[int]]) -> float | None:
+    if not matched_evidence:
+        return None
+    relevant_count = sum(1 for matched in matched_evidence if matched)
+    return relevant_count / len(matched_evidence)
+
+
+# The share of evidence items present in the context sent to the LLM.
+def context_recall(matched_evidence: list[set[int]], evidence_count: int) -> float:
+    return recall_at_k(matched_evidence, evidence_count, len(matched_evidence))
 
 
 # The average, or None for an empty list, so "no items" is never reported as 0.

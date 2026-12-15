@@ -18,14 +18,14 @@ def load_script():
     return module
 
 
-# An answerable golden item with one evidence page.
+# An answerable golden item with one evidence page; the quote is the question itself.
 def make_item(question, evidence_file, page):
     return GoldenItem(
         id="hr-001",
         question=question,
         answerable=True,
         reference_answer="-",
-        evidence=[{"file": evidence_file, "page": page, "quote": "-"}],
+        evidence=[{"file": evidence_file, "page": page, "quote": question}],
         department="hr",
         type="factoid",
         difficulty="easy",
@@ -110,3 +110,14 @@ def test_percentile_uses_the_nearest_rank():
     assert script.percentile([float(value) for value in range(20, 0, -1)], 0.95) == 19.0
     assert script.percentile([1.0, 2.0, 3.0, 4.0], 0.50) == 2.0
     assert script.percentile([5.0], 0.95) == 5.0
+
+
+# The right page is not enough: a chunk that doesn't hold the quote's words is not evidence.
+def test_chunk_on_the_evidence_page_without_the_quote_is_not_a_hit(fake_service, make_pdf):
+    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    item = make_item(LEAVE_TEXT, "hr/leave.pdf", 1)
+    item.evidence[0].quote = "Payroll taxes are withheld."
+
+    rows = load_script().evaluate_items(fake_service, [item])
+
+    assert rows[0]["metrics"]["hit@10"] == 0.0

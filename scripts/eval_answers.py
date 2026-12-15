@@ -14,7 +14,8 @@ from pathlib import Path
 
 from ragops.config import Settings
 from ragops.evaluation.golden import GoldenItem, load_golden_items
-from ragops.evaluation.retrieval_metrics import mean
+from ragops.evaluation.relevance import matched_evidence
+from ragops.evaluation.retrieval_metrics import context_precision, context_recall, mean
 from ragops.evaluation.runs import describe_run, write_run
 from ragops.generation.prompts import PROMPT_VERSION, source_id
 from ragops.models import Answer
@@ -44,6 +45,14 @@ def evaluate_answers(service: RagService, items: list[GoldenItem]) -> list[dict]
         top_similarity = None
         if answer.sources:
             top_similarity = round(max(chunk.similarity for chunk in answer.sources), 4)
+        # Context metrics only where there is evidence and the model was actually called
+        # (an abstention before the LLM sent no context).
+        precision = None
+        recall = None
+        if item.answerable and answer.abstain_reason not in ("no_sources", "low_similarity"):
+            matches = matched_evidence(answer.sources, item.evidence)
+            precision = context_precision(matches)
+            recall = context_recall(matches, len(item.evidence))
         rows.append(
             {
                 "id": item.id,
@@ -54,6 +63,8 @@ def evaluate_answers(service: RagService, items: list[GoldenItem]) -> list[dict]
                 "citations_valid": citations_are_valid(answer) if answer.answer_found else None,
                 "citation_problems": answer.citation_problems,
                 "top_similarity": top_similarity,
+                "context_precision": precision,
+                "context_recall": recall,
                 "trace_id": answer.trace_id,
             }
         )
@@ -92,6 +103,12 @@ def answer_metrics(rows: list[dict]) -> dict:
         "unanswerable_abstained": share(
             [0.0 if row["answer_found"] else 1.0 for row in unanswerable]
         ),
+        "context_precision": share(
+            [row["context_precision"] for row in rows if row["context_precision"] is not None]
+        ),
+        "context_recall": share(
+            [row["context_recall"] for row in rows if row["context_recall"] is not None]
+        ),
         "abstain_reasons": abstain_reasons,
         "top_similarities": {
             "answerable": sorted(top_similarities["answerable"]),
@@ -128,6 +145,8 @@ def main() -> int:
     print(f"answered with citation problems: {metrics['answered_with_citation_problems']}")
     print(f"unanswerable abstained: {metrics['unanswerable_abstained']} (acceptance: >= 0.667)")
     print(f"answerable answered: {metrics['answerable_answered']}")
+    print(f"context precision: {metrics['context_precision']}")
+    print(f"context recall: {metrics['context_recall']}")
     print(f"abstain reasons: {metrics['abstain_reasons']}")
     print(f"top similarity, answerable: {metrics['top_similarities']['answerable']}")
     print(f"top similarity, unanswerable: {metrics['top_similarities']['unanswerable']}")

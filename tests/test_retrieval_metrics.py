@@ -3,6 +3,8 @@
 import pytest
 
 from ragops.evaluation.retrieval_metrics import (
+    context_precision,
+    context_recall,
     hit_rate_at_k,
     mean,
     recall_at_k,
@@ -27,18 +29,25 @@ def test_reciprocal_rank_uses_the_first_relevant_rank_counted_from_one():
     assert reciprocal_rank([False, False]) == 0.0
 
 
-# Two chunks from the same evidence page find one page, not two.
-def test_recall_counts_each_relevant_page_once():
-    retrieved = [("a.pdf", 4), ("a.pdf", 4), ("b.pdf", 1), ("a.pdf", 9)]
-    relevant = {("a.pdf", 4), ("a.pdf", 9)}
+# Two chunks matching the same evidence item cover it once.
+def test_recall_counts_each_evidence_item_once():
+    matched = [{0}, {0}, set(), {1}]
 
-    assert recall_at_k(retrieved, relevant, 2) == 0.5
-    assert recall_at_k(retrieved, relevant, 4) == 1.0
+    assert recall_at_k(matched, 2, 2) == 0.5
+    assert recall_at_k(matched, 2, 4) == 1.0
 
 
-def test_recall_with_no_relevant_pages_is_rejected():
+def test_recall_with_no_evidence_is_rejected():
     with pytest.raises(ValueError):
-        recall_at_k([("a.pdf", 1)], set(), 5)
+        recall_at_k([set()], 0, 5)
+
+
+def test_context_precision_and_recall_by_hand():
+    matched = [{0}, set(), set(), {0, 1}]
+
+    assert context_precision(matched) == 0.5
+    assert context_recall(matched, 3) == 2 / 3
+    assert context_precision([]) is None  # nothing was sent
 
 
 # "No items" must not be reported as a score of 0.

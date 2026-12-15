@@ -27,7 +27,7 @@ def answerable_item():
         question=LEAVE_TEXT,
         answerable=True,
         reference_answer="-",
-        evidence=[{"file": "hr/leave.pdf", "page": 1, "quote": "-"}],
+        evidence=[{"file": "hr/leave.pdf", "page": 1, "quote": LEAVE_TEXT}],
         department="hr",
         type="factoid",
         difficulty="easy",
@@ -62,6 +62,8 @@ def test_answered_item_has_valid_citations(fake_service, make_pdf):
     assert rows[0]["citations_valid"] is True
     assert rows[0]["citation_problems"] == []
     assert rows[0]["top_similarity"] == pytest.approx(1.0)
+    assert rows[0]["context_precision"] == 1.0  # the one chunk sent holds the quote
+    assert rows[0]["context_recall"] == 1.0
 
 
 # The model cites S7, which was never provided: the validator drops that sentence, so the
@@ -92,11 +94,15 @@ def test_unrelated_unanswerable_item_abstains_without_an_llm_call(fake_service, 
     assert rows[0]["answer_found"] is False
     assert rows[0]["abstain_reason"] == "low_similarity"
     assert rows[0]["citations_valid"] is None
+    assert rows[0]["context_precision"] is None  # no evidence and no context sent
     assert fake_llm.prompts == []
 
 
-def make_row(answerable, answer_found, similarity, problems=None, reason=None):
+def make_row(answerable, answer_found, similarity, problems=None, reason=None, context=None):
+    precision, recall = context or (None, None)
     return {
+        "context_precision": precision,
+        "context_recall": recall,
         "answerable": answerable,
         "answer_found": answer_found,
         "citations_valid": True if answer_found else None,
@@ -108,8 +114,9 @@ def make_row(answerable, answer_found, similarity, problems=None, reason=None):
 
 def test_answer_metrics_by_hand():
     rows = [
-        make_row(True, True, 0.8),
+        make_row(True, True, 0.8, context=(0.5, 1.0)),
         make_row(True, False, 0.5, reason="low_similarity"),
+        make_row(True, False, 0.6, reason="model_found_no_answer", context=(0.0, 0.0)),
         make_row(False, False, 0.3, reason="low_similarity"),
         make_row(False, True, 0.6, problems=["sentence 2 cited unknown source 'S7'"]),
         make_row(False, False, None, reason="no_sources"),
@@ -119,10 +126,19 @@ def test_answer_metrics_by_hand():
 
     assert metrics["citation_validity"] == 1.0
     assert metrics["answered_with_citation_problems"] == 1
-    assert metrics["answerable_answered"] == 0.5
+    assert metrics["answerable_answered"] == 0.3333
+    assert metrics["context_precision"] == 0.25  # averaged where context was sent
+    assert metrics["context_recall"] == 0.5
     assert metrics["unanswerable_abstained"] == 0.6667  # 2 of 3, rounded to 4 places
-    assert metrics["abstain_reasons"] == {"low_similarity": 2, "no_sources": 1}
-    assert metrics["top_similarities"] == {"answerable": [0.5, 0.8], "unanswerable": [0.3, 0.6]}
+    assert metrics["abstain_reasons"] == {
+        "low_similarity": 2,
+        "model_found_no_answer": 1,
+        "no_sources": 1,
+    }
+    assert metrics["top_similarities"] == {
+        "answerable": [0.5, 0.6, 0.8],
+        "unanswerable": [0.3, 0.6],
+    }
 
 
 # "Nothing answered" must not be reported as 0% or 100% valid.
