@@ -14,6 +14,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from ragops.config import Settings
+from ragops.db.documents import DocumentRepository
 from ragops.ingestion.chunking import chunk_pages, chunker_id
 from ragops.ingestion.cleaning import clean_text
 from ragops.ingestion.pdf_parser import (
@@ -24,7 +25,6 @@ from ragops.ingestion.pdf_parser import (
 )
 from ragops.ingestion.validation import validate_pdf
 from ragops.models import Chunk, IngestionResult, PageText, ParsedPdf
-from ragops.storage.document_registry import DocumentRegistry
 from ragops.storage.file_store import FileStore
 from ragops.storage.vector_index import VectorIndex
 
@@ -40,7 +40,7 @@ def ingest_file(
     original_filename: str,
     *,
     settings: Settings,
-    registry: DocumentRegistry,
+    registry: DocumentRepository,
     file_store: FileStore,
     vector_index: VectorIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
@@ -87,7 +87,7 @@ def _run_stages(
     document_id: str,
     filename: str,
     settings: Settings,
-    registry: DocumentRegistry,
+    registry: DocumentRepository,
     file_store: FileStore,
     vector_index: VectorIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
@@ -190,7 +190,7 @@ def make_chunks(
 def _record_failure(
     document_id: str,
     error: BaseException,
-    registry: DocumentRegistry,
+    registry: DocumentRepository,
     vector_index: VectorIndex,
 ) -> None:
     message = type(error).__name__

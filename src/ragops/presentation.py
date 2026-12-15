@@ -5,12 +5,12 @@ which renders no Markdown and no HTML: model output like ![x](http://...) stays 
 """
 
 from ragops.config import Settings
+from ragops.db.documents import DocumentNotFoundError
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
 from ragops.models import Answer, DocumentRecord, RetrievedChunk
 from ragops.providers.gemini import UsageLimitError
 from ragops.service import InvalidQuestionError
-from ragops.storage.document_registry import DocumentNotFoundError
 
 # What the user reads for each reason the system abstained.
 ABSTAIN_MESSAGES = {

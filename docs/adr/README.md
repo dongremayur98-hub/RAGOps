@@ -15,6 +15,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0009](0009-observability-jsonl-then-langfuse.md) | JSONL traces, then Langfuse Cloud in Phase 8 | Accepted |
 | [0010](0010-modular-monolith.md) | A modular monolith, no microservices | Accepted |
 | [0011](0011-evaluation-configs-in-toml.md) | Evaluation configs in TOML, read with `tomllib` | Accepted |
+| [0012](0012-sqlalchemy-schema-on-sqlite-or-postgres.md) | One SQLAlchemy schema, on SQLite locally or PostgreSQL in production | Accepted |
 
 ## Template
 

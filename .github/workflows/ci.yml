@@ -11,11 +11,29 @@ permissions:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    services:
+      # PostgreSQL 17 with pgvector, for the tests marked "postgres". The image is pinned by
+      # digest (the pg17 tag on 2026-12-16), like the actions below.
+      postgres:
+        image: pgvector/pgvector:pg17@sha256:5b07d56d9dff59b4dcfa6bb385f1870c9c4a2f30389bab4444e8d361e0739061
+        env:
+          POSTGRES_USER: ragops
+          # A throwaway container that lives only for this job; not a real secret.
+          POSTGRES_PASSWORD: ragops-ci-only
+          POSTGRES_DB: ragops_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ragops -d ragops_test"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       # On Linux uv hard-links installed files from its cache, and NLTK (used by LlamaIndex's
       # sentence splitter) refuses to open a data file that has more than one link.
       # Copying gives every file a single link. macOS uses copy-on-write clones, so it's fine.
       UV_LINK_MODE: copy
+      RAGOPS_TEST_DATABASE_URL: postgresql+psycopg://ragops:ragops-ci-only@localhost:5432/ragops_test
     steps:
       # Actions are pinned to full commit SHAs, because a tag can be moved to different code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -31,6 +49,7 @@ jobs:
       - name: Check formatting
         run: uv run ruff format --check .
 
-      # Tests marked "live" call real APIs and need a key, so CI never runs them.
+      # Tests marked "live" call real APIs and need a key, so CI never runs them. Tests marked
+      # "postgres" run against the service container above.
       - name: Run offline tests
         run: uv run pytest -m "not live"

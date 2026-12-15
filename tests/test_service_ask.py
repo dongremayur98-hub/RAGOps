@@ -5,8 +5,8 @@ import json
 
 import pytest
 
+from ragops.db.documents import DocumentNotFoundError
 from ragops.service import InvalidQuestionError
-from ragops.storage.document_registry import DocumentNotFoundError
 
 LEAVE_TEXT = "Employees accrue annual leave every month."
 QUESTION = "How does annual leave accrue?"
