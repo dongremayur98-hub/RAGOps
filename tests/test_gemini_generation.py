@@ -12,6 +12,7 @@ from ragops.config import Settings
 from ragops.models import Chunk
 from ragops.providers.gemini import (
     GENERATION_CALL_KIND,
+    JUDGE_CALL_KIND,
     QUERY_EMBEDDING_CALL_KIND,
     CallCapExceededError,
     CostCapExceededError,
@@ -183,6 +184,54 @@ def test_generate_json_without_parsed_output_raises(tmp_path):
     with pytest.raises(UnexpectedGenerationResponseError, match="MAX_TOKENS"):
         provider.generate_json("the prompt", Verdict, system_instruction="the rules")
     assert ledger.calls_today(GENERATION_CALL_KIND) == 1  # billed even though unusable
+
+
+def test_judge_json_uses_the_judge_model_settings_and_ledger_kind(tmp_path):
+    settings = make_settings(judge_thinking_level="medium", judge_max_output_tokens=3000)
+    provider, client, ledger, _ = make_provider(tmp_path, settings=settings)
+
+    result = provider.judge_json("the prompt", Verdict, system_instruction="the rules")
+
+    request = client.models.generate_requests[0]
+    assert request["model"] == "gemini-3.8-flash"
+    assert request["config"].thinking_config.thinking_level == types.ThinkingLevel.MEDIUM
+    assert request["config"].max_output_tokens == 3000
+    assert request["config"].response_schema is Verdict
+    assert result.cost_usd == pytest.approx((100 * 1.50 + 50 * 7.50) / 1_000_000)
+    assert ledger.calls_today(JUDGE_CALL_KIND) == 1
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 0
+
+
+def test_judge_json_stops_at_its_own_daily_cap(tmp_path):
+    provider, client, ledger, _ = make_provider(
+        tmp_path, settings=make_settings(max_judge_calls_per_day=1)
+    )
+    ledger.record(JUDGE_CALL_KIND, "gemini-3.8-flash", 1, 1, 0.0)
+
+    with pytest.raises(CallCapExceededError, match="RAGOPS_MAX_JUDGE_CALLS_PER_DAY"):
+        provider.judge_json("the prompt", Verdict, system_instruction="the rules")
+    assert client.models.generate_requests == []
+
+
+# A judged run must not use up the calls the app needs to answer questions, and the reverse.
+def test_judge_calls_and_answer_calls_have_separate_caps(tmp_path):
+    provider, _, ledger, _ = make_provider(
+        tmp_path, settings=make_settings(max_llm_calls_per_day=1, max_judge_calls_per_day=1)
+    )
+    ledger.record(GENERATION_CALL_KIND, "gemini-3.5-flash-lite", 1, 1, 0.0)
+
+    provider.judge_json("the prompt", Verdict, system_instruction="the rules")
+    with pytest.raises(CallCapExceededError, match="RAGOPS_MAX_LLM_CALLS_PER_DAY"):
+        provider.generate_json("the prompt", Verdict, system_instruction="the rules")
+
+
+def test_judge_json_stops_at_the_shared_budget(tmp_path):
+    provider, client, ledger, _ = make_provider(tmp_path)
+    ledger.record(GENERATION_CALL_KIND, "gemini-3.5-flash-lite", 0, 0, 1.00)
+
+    with pytest.raises(CostCapExceededError):
+        provider.judge_json("the prompt", Verdict, system_instruction="the rules")
+    assert client.models.generate_requests == []
 
 
 # One real call of each kind, with made-up text only.

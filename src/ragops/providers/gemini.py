@@ -27,6 +27,7 @@ from ragops.storage.usage_ledger import UsageLedger
 EMBEDDING_CALL_KIND = "embedding"
 QUERY_EMBEDDING_CALL_KIND = "query_embedding"
 GENERATION_CALL_KIND = "generation"
+JUDGE_CALL_KIND = "judge"
 
 # Verified on 2026-12-15: 100 texts in one request give the same vectors as one at a time.
 MAX_TEXTS_PER_EMBED_REQUEST = 100
@@ -181,17 +182,58 @@ class GeminiProvider:
     def generate_json(
         self, prompt: str, schema: type[BaseModel], *, system_instruction: str
     ) -> GenerationResult:
+        return self._generate_json(
+            prompt,
+            schema,
+            system_instruction,
+            model=self.settings.generation_model,
+            thinking_level=self.settings.generation_thinking_level,
+            max_output_tokens=self.settings.generation_max_output_tokens,
+            kind=GENERATION_CALL_KIND,
+            max_calls=self.settings.max_llm_calls_per_day,
+            cap_variable="RAGOPS_MAX_LLM_CALLS_PER_DAY",
+        )
+
+    # The same for the answer judges (evaluation only): the judge model, its own thinking
+    # level and output limit, and its own daily call cap. The daily budget is shared.
+    def judge_json(
+        self, prompt: str, schema: type[BaseModel], *, system_instruction: str
+    ) -> GenerationResult:
+        return self._generate_json(
+            prompt,
+            schema,
+            system_instruction,
+            model=self.settings.judge_model,
+            thinking_level=self.settings.judge_thinking_level,
+            max_output_tokens=self.settings.judge_max_output_tokens,
+            kind=JUDGE_CALL_KIND,
+            max_calls=self.settings.max_judge_calls_per_day,
+            cap_variable="RAGOPS_MAX_JUDGE_CALLS_PER_DAY",
+        )
+
+    # Checks the caps, sends one structured-output request, records its usage, and returns
+    # the parsed reply. kind is the ledger label whose calls today count against max_calls.
+    def _generate_json(
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        system_instruction: str,
+        *,
+        model: str,
+        thinking_level: str,
+        max_output_tokens: int,
+        kind: str,
+        max_calls: int,
+        cap_variable: str,
+    ) -> GenerationResult:
         self._check_budget()
-        calls_today = self.ledger.calls_today(GENERATION_CALL_KIND)
-        if calls_today >= self.settings.max_llm_calls_per_day:
+        calls_today = self.ledger.calls_today(kind)
+        if calls_today >= max_calls:
             raise CallCapExceededError(
-                f"{calls_today} LLM calls today reached the daily cap of"
-                f" {self.settings.max_llm_calls_per_day}; raise RAGOPS_MAX_LLM_CALLS_PER_DAY"
-                " or wait until tomorrow (UTC)"
+                f"{calls_today} {kind} calls today reached the daily cap of {max_calls};"
+                f" raise {cap_variable} or wait until tomorrow (UTC)"
             )
 
-        model = self.settings.generation_model
-        thinking_level = types.ThinkingLevel(self.settings.generation_thinking_level.upper())
         try:
             response = self.client.models.generate_content(
                 model=model,
@@ -200,8 +242,10 @@ class GeminiProvider:
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
                     response_schema=schema,
-                    thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
-                    max_output_tokens=self.settings.generation_max_output_tokens,
+                    thinking_config=types.ThinkingConfig(
+                        thinking_level=types.ThinkingLevel(thinking_level.upper())
+                    ),
+                    max_output_tokens=max_output_tokens,
                 ),
             )
         except errors.ClientError as error:
@@ -214,7 +258,7 @@ class GeminiProvider:
         if usage:
             output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
         cost = estimate_cost_usd(self.settings.model_prices[model], input_tokens, output_tokens)
-        self.ledger.record(GENERATION_CALL_KIND, model, input_tokens, output_tokens, cost)
+        self.ledger.record(kind, model, input_tokens, output_tokens, cost)
 
         if not isinstance(response.parsed, schema):
             finish_reason = "unknown"
