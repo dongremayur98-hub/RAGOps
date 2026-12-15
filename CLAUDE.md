@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0: M0.1–M0.4 are merged (M0.2 chose `generate_content`, ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one; tag `phase-0` once they are reviewed. Phase 1 started early, by the owner's choice. M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline, `RagService.ingest`, PR #7) and M1.4 (retrieval, grounded answers with validated citations, abstention, ask/list/delete, JSON logs and traces, PR #8) are in review as stacked PRs (merge #7, then #8, then #9). M1.5 (Streamlit UI: upload, list, delete, chat with plain-text cited answers and a retrieved-context inspector) is in review as PR #9, stacked on M1.4. M1.6 (retrieval baseline, `eval_retrieval.py`) is started, uncommitted, on `phase-1/m1.6-retrieval-baseline`. 5 of the 16 corpus PDFs are ingested and 2 failed; the rest wait for the free-tier daily embedding quota to reset. The abstention threshold (0.55) is provisional until it is calibrated on golden_v0.
+**Status:** Phase 0: M0.1–M0.4 are merged (M0.2 chose `generate_content`, ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one; tag `phase-0` once they are reviewed. Phase 1 started early, by the owner's choice. M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline, `RagService.ingest`, PR #7) and M1.4 (retrieval, grounded answers with validated citations, abstention, ask/list/delete, JSON logs and traces, PR #8) are in review as stacked PRs (merge #7, then #8, then #9). M1.5 (Streamlit UI: upload, list, delete, chat with plain-text cited answers and a retrieved-context inspector) is in review as PR #9, stacked on M1.4. M1.6 (retrieval metrics and `eval_retrieval.py`) is built and tested offline on `phase-1/m1.6-retrieval-baseline`, stacked on M1.5; its baseline run and `docs/baselines.md` wait for the whole corpus to be indexed. 5 of the 16 corpus PDFs are ingested and 2 failed (about 990 chunks remain, roughly one day's free quota); re-run `ingest_folder.py` per department after the quota resets, then run `eval_retrieval.py` (about 18 query embeddings). The abstention threshold (0.55) is provisional until it is calibrated on golden_v0.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -54,17 +54,12 @@ uv run python scripts/check_gemini.py             # needs the key; ~5 tiny calls
 uv run python scripts/ingest_folder.py ~/RAGOps-corpus/<dept>  # needs the key; public PDFs only
 uv run python scripts/ask.py "<question>"   # needs the key; one query embedding + at most one LLM call
 uv run streamlit run app/streamlit_app.py   # the web UI on localhost:8501; needs the key to ingest or ask
+uv run python scripts/eval_retrieval.py --dataset eval/datasets/golden_v0.jsonl  # needs the key; one query embedding per answerable item
 ```
 
 The corpus PDFs live in `~/RAGOps-corpus/{hr,legal,finance}/`, outside git. Run Python that reads them with `uv run python -I`. Golden evidence is file + page + exact quote, never a chunk id, so the set survives chunking changes. Before a golden item depends on a fact being absent (an unanswerable question), search the whole corpus for it.
 
-Ingestion state lives in `data/` (ignored by git): `registry.sqlite3`, `usage.sqlite3` (calls, tokens and estimated cost per UTC day), `files/` and `chroma/`. Re-running `ingest_folder.py` skips documents that are already ready, with no API calls.
-
-Planned, arriving with P1:
-
-```
-uv run python scripts/eval_retrieval.py --dataset eval/datasets/golden_v0.jsonl
-```
+Ingestion state lives in `data/` (ignored by git): `registry.sqlite3`, `usage.sqlite3` (calls, tokens and estimated cost per UTC day), `files/` and `chroma/`. Re-running `ingest_folder.py` skips documents that are already ready, with no API calls. Evaluation runs go to `eval/runs/<run id>/`: `summary.json` is committed, `items.jsonl` is ignored. A summary lists the indexed documents; compare runs only when those match.
 
 ## Architecture rules
 
