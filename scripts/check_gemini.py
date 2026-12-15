@@ -15,7 +15,8 @@ from google import genai
 from google.genai import types
 from pydantic import BaseModel
 
-from ragops.config import ModelPrice, Settings
+from ragops.config import Settings
+from ragops.providers.gemini import build_client, estimate_cost_usd
 
 # Public, made-up text only: on the free tier Google may use what we send.
 SAMPLE_TEXTS = [
@@ -41,27 +42,6 @@ class GroundedAnswer(BaseModel):
 
     answer_found: bool
     answer: str
-
-
-# Creates the Gemini client with an explicit timeout and retries.
-# Without retry_options the SDK never retries, so a single 429 or 503 would fail the call.
-def build_client(settings: Settings) -> genai.Client:
-    http_options = types.HttpOptions(
-        timeout=60_000,  # milliseconds
-        retry_options=types.HttpRetryOptions(attempts=3),  # retries 408, 429 and 5xx
-    )
-    return genai.Client(
-        api_key=settings.gemini_api_key.get_secret_value(),
-        http_options=http_options,
-    )
-
-
-# Turns token counts into an estimated paid-tier cost, so we know what a call would cost
-# once billing is on (free-tier calls cost nothing).
-def estimate_cost_usd(price: ModelPrice, input_tokens: int, output_tokens: int) -> float:
-    input_cost = input_tokens * price.input_usd_per_million_tokens
-    output_cost = output_tokens * price.output_usd_per_million_tokens
-    return (input_cost + output_cost) / 1_000_000
 
 
 # Computes the length of a vector; normalized embeddings have length 1.

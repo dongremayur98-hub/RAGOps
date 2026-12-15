@@ -1,0 +1,79 @@
+"""Ingests every PDF in a folder, and in its subfolders, into RAGOps.
+
+Run from the repo root:
+    uv run python scripts/ingest_folder.py ~/RAGOps-corpus/hr
+
+Each file prints one line. A file that is already ingested is skipped without any API call.
+The script exits with status 1 if any file failed, and stops when the daily budget is reached.
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from ragops.config import Settings
+from ragops.providers.gemini import EMBEDDING_CALL_KIND, CostCapExceededError
+from ragops.service import build_service
+
+
+# Describes a ready document in one line: size, chunks and time taken.
+def describe_ingested(result) -> str:
+    record = result.record
+    seconds = sum(result.stage_seconds.values())
+    return (
+        f"ready    {record.page_count} pages, {record.chunk_count} chunks,"
+        f" {result.empty_pages} empty pages, {seconds:.1f}s"
+    )
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Ingest every PDF in a folder into RAGOps.")
+    parser.add_argument("folder", type=Path, help="folder to search for PDFs, subfolders included")
+    arguments = parser.parse_args()
+
+    folder = arguments.folder.expanduser()
+    if not folder.is_dir():
+        print(f"error: {folder} is not a folder")
+        return 2
+    pdf_paths = sorted(folder.rglob("*.pdf", case_sensitive=False))
+    print(f"{len(pdf_paths)} PDFs in {folder}")
+    print("Free tier: Google may use what is sent. Use public documents until billing is on.")
+
+    service = build_service(Settings())
+    requests_before = service.usage_ledger.calls_today(EMBEDDING_CALL_KIND)
+    spent_before = service.usage_ledger.spent_today_usd()
+
+    counts = {"ingested": 0, "skipped": 0, "failed": 0}
+    for position, pdf_path in enumerate(pdf_paths, start=1):
+        label = f"[{position}/{len(pdf_paths)}] {pdf_path.relative_to(folder)}"
+        try:
+            result = service.ingest(pdf_path, pdf_path.name)
+        except CostCapExceededError as error:
+            print(f"{label}: FAILED  {error}")
+            print("Stopping: the daily budget is reached, so every remaining file would fail.")
+            counts["failed"] += 1
+            break
+        except Exception as error:  # report the file and carry on with the next one
+            print(f"{label}: FAILED  {type(error).__name__}: {error}")
+            counts["failed"] += 1
+            continue
+
+        if result.ingested:
+            print(f"{label}: {describe_ingested(result)}")
+            counts["ingested"] += 1
+        else:
+            print(f"{label}: skipped  already {result.record.status}")
+            counts["skipped"] += 1
+
+    requests_this_run = service.usage_ledger.calls_today(EMBEDDING_CALL_KIND) - requests_before
+    spent_this_run = service.usage_ledger.spent_today_usd() - spent_before
+    print(
+        f"\n{counts['ingested']} ingested, {counts['skipped']} skipped, {counts['failed']} failed."
+        f" Embedding requests this run: {requests_this_run},"
+        f" estimated paid-tier cost ${spent_this_run:.4f}."
+    )
+    return 1 if counts["failed"] else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

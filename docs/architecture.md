@@ -98,14 +98,14 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 |---|---|---|---|
 | 1 | Upload | Receive the bytes; reject anything over `MAX_UPLOAD_MB` before reading it all | P1 |
 | 2 | Validate | `.pdf` extension; `%PDF-` magic bytes; opens in PyMuPDF without a password (owner-password-only PDFs are readable and accepted); 1 to `MAX_PAGES` pages; compute sha256. No MIME check: browsers derive it from the extension | P1 (built) |
-| 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe. The original is kept as `data/files/<id>/original.pdf`; the user's filename is never used as a path | P1 (registry and file store built; called by the pipeline from M1.3) |
+| 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe. The original is kept as `data/files/<id>/original.pdf`; the user's filename is never used as a path | P1 (built) |
 | 4 | Parse | Text per page with 1-based page numbers, plus the metadata title. A page that fails to read keeps its place with empty text and an error note. Pages with too little text are flagged `needs_ocr` (handled in P6) | P1 (built) |
-| 5 | Metadata | Title, page count, parser name and version. Section headings in P3; tenant and department in P4/P5 | P1 |
+| 5 | Metadata | Title (the PDF's metadata title, else the filename without `.pdf`), page count, parser name and version. Section headings in P3; tenant and department in P4/P5 | P1 (built) |
 | 6 | Clean | Unicode NFKC, control characters (including NUL) removed, whitespace collapsed inside lines, words split across lines rejoined (only between two lowercase letters, so `12-month` keeps its hyphen), at most one blank line in a row. Never silently drops a page. Repeated headers and footers removed in P3 | P1 (built) |
 | 7 | Chunk | **Chunks never cross a page**, so page citations are exact. Start at 512 tokens with 64 overlap. Ids are `{doc_id}:{page}:{n}`. Document and page metadata is copied to every chunk by our own code: LlamaIndex's `SentenceSplitter.split_text` only cuts the text. Paragraph separator `\n\n`, matching cleaning | P1 (built), tuned in P3 |
-| 8 | Embed | `title: {title} \| text: {chunk}`, **one `types.Content` per chunk**, 768 dimensions, batched and throttled, retries on 429/5xx, and an **assertion that vectors == chunks** | P1 |
-| 9 | Store vectors | Upsert into the collection `chunks__{model}__{dim}__{chunker}` | P1 (Chroma), P4 (pgvector) |
-| 10 | Mark ready | Record chunk count and timings; set `ready`. Only valid status transitions are allowed | P1 |
+| 8 | Embed | `title: {title} \| text: {chunk}`, **one `types.Content` per chunk**, 768 dimensions. Up to 100 chunks per request (55 with the defaults), **paced by tokens per minute** below the free-tier quota, retries on 408/429/5xx (5 attempts, 5 s doubling backoff). The **daily budget is checked before every request** (`CostCapExceededError`), each call is recorded in the usage ledger, and every response is checked: **one vector per chunk**, each of 768 values | P1 (built) |
+| 9 | Store vectors | Delete the document's old chunks, upsert into the collection `chunks__{model}__{dim}__{chunker}`, then check the stored count equals the chunk count | P1 (Chroma, built), P4 (pgvector) |
+| 10 | Mark ready | Record the title, chunk count, parser, chunker, model, dimensions and collection; set `ready`. Stage timings and the empty-page count are returned to the caller. On any error, even Ctrl-C, the document's chunks are removed and it is marked `failed` with the reason; uploading it again retries it | P1 (built) |
 | 11 | Versions | Same bytes deduplicate. New content for the same document is a new version; the "current" pointer switches only when the new version is `ready` | P4 |
 | 12 | Status tracking | `uploaded → parsing → chunking → embedding → indexing → ready`, or `failed(error)` from any stage. `failed → parsing` retries; any status can move to `deleting`. Each change is one conditional SQL `UPDATE`, so the check can't race. P4 adds a jobs table and a worker with retries | P1 (state machine built)/P4 |
 
@@ -180,7 +180,7 @@ sequenceDiagram
 - `src/ragops/evaluation/corpus.py` and `golden.py` load and validate both files with pydantic. For example, an unanswerable item must have no evidence, and a multi-page item needs at least two pages.
 
 **Wiring.** Dependencies are constructor arguments:
-- `RagService(settings, embed_documents, embed_query, generate_json, vector_index, registry, file_store)`
+- `RagService(settings, embed_documents, embed_query, generate_json, vector_index, registry, file_store, usage_ledger)`, keyword-only. M1.3 built it with `ingest`; M1.4 adds `embed_query`, `generate_json`, `ask`, `list` and `delete`
 - `build_service(settings)` creates the real implementations; tests pass fakes
 - no DI framework, and no abstract base class until a second implementation exists (Chroma vs pgvector in P4)
 
@@ -189,7 +189,8 @@ sequenceDiagram
 ### 6.1 Phases 1–3: SQLite registry + Chroma ([ADR-0003](adr/0003-vector-store-chroma-then-pgvector.md))
 
 - **SQLite `documents` table** (stdlib `sqlite3`): the source of truth for which documents exist and their state. Columns include `id`, `filename`, `title`, `sha256` (UNIQUE), `page_count`, `chunk_count`, `status` (CHECK constraint on the allowed values), `error_message`, `parser_version`, `chunker_id`, `embedding_model`, `embedding_dim`, `collection_name` and timestamps.
-- **Chroma collection** `chunks__{model}__{dim}__{chunker}`: a **rebuildable index**, never the source of truth. Each record holds the id `{doc_id}:{page}:{n}`, the embedding, the text and flat metadata (`document_id`, `filename`, `title`, `page_number`, `chunk_index`, `content_sha256`, `parser_version`, `ingested_at`).
+- **Chroma collection** `chunks__{model}__{dim}__{chunker}` (cosine space, telemetry off, no Chroma embedding function): a **rebuildable index**, never the source of truth. Each record holds the id `{doc_id}:{page}:{n}`, the embedding, the text and flat metadata (`document_id`, `filename`, `title`, `page_number`, `chunk_index`). The parser version lives in the registry; a content hash arrives with the embedding cache (P3).
+- **SQLite usage ledger** (`data/usage.sqlite3`, table `api_calls`): every Gemini call with its kind, model, tokens and estimated paid-tier cost, per UTC day. The daily budget and call caps are checked against it, so they survive restarts.
 - **Files:** originals under `data/files/<doc_id>/`. The whole `data/` folder is ignored by git.
 
 ### 6.2 Phase 4 onward: PostgreSQL + pgvector, one system of record
