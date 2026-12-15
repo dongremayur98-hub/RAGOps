@@ -3,11 +3,15 @@ switched atomically, and deletes that hide at once and purge in a job. Real stor
 Gemini parts (the fake_service fixture)."""
 
 import threading
+from datetime import timedelta
 
 import pytest
+from sqlalchemy import update
+from sqlalchemy.orm import Session
 
+from ragops.db.tables import IngestionJob, utc_now
 from ragops.ingestion.pipeline import IngestionError
-from ragops.models import version_id_of
+from ragops.models import Chunk, version_id_of
 from ragops.worker import run_worker
 
 OLD_TEXT = "Employees accrue annual leave every month."
@@ -133,3 +137,40 @@ def test_an_ingest_job_for_a_deleted_document_does_nothing(fake_service, make_pd
 
     assert fake_service.jobs.get(submission.job.id).status == "succeeded"
     assert fake_embedder.calls == []
+
+
+# A worker killed mid-ingestion leaves its version "indexing" with some chunks written. Once
+# the lease runs out another worker retries it, and the version ends ready with no duplicates.
+def test_a_worker_killed_mid_ingestion_is_retried_without_duplicates(fake_service, make_pdf):
+    submission = fake_service.submit(make_pdf([OLD_TEXT, NEW_TEXT]), "leave.pdf")
+    version_id = submission.record.version_id
+    fake_service.jobs.claim("worker-a")  # worker A starts, then dies without finishing
+    for status in ("parsing", "chunking", "embedding", "indexing"):
+        fake_service.registry.update_status(version_id, status)
+    stray = Chunk(f"{version_id}:1:0", version_id, "leave.pdf", "x", 1, 0, OLD_TEXT)
+    fake_service.vector_index.upsert([stray], [[1.0] + [0.0] * 767])
+    with Session(fake_service.registry.engine) as session, session.begin():
+        session.execute(
+            update(IngestionJob)
+            .where(IngestionJob.id == submission.job.id)
+            .values(locked_at=utc_now() - timedelta(seconds=3600))
+        )
+
+    fake_service.run_next_job("worker-b")
+
+    record = fake_service.registry.get(submission.record.id)
+    assert fake_service.jobs.get(submission.job.id).status == "succeeded"
+    assert record.status == "ready"
+    assert fake_service.vector_index.count(record.id) == record.chunk_count
+
+
+# Uploading a file again while its ingestion is queued reuses that job.
+def test_a_repeated_upload_reuses_the_queued_job(fake_service, make_pdf, fake_embedder):
+    path = make_pdf([OLD_TEXT])
+    fake_embedder.error_to_raise = RuntimeError("quota exhausted")
+    first = fake_service.submit(path, "leave.pdf")
+    fake_service.run_next_job("worker-test")  # fails, queued again for a retry
+
+    again = fake_service.submit(path, "leave.pdf")
+
+    assert again.job.id == first.job.id

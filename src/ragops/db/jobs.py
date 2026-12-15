@@ -79,6 +79,20 @@ class JobQueue:
             job = session.get(IngestionJob, job_id)
             return None if job is None else _record(job)
 
+    # The queued or running job for one version, or None.
+    def active_for_version(self, version_id: str) -> JobRecord | None:
+        with Session(self.engine) as session:
+            job = session.scalar(
+                select(IngestionJob)
+                .where(
+                    IngestionJob.document_version_id == version_id,
+                    IngestionJob.status.in_(("queued", "running")),
+                )
+                .order_by(IngestionJob.created_at.desc())
+                .limit(1)
+            )
+            return None if job is None else _record(job)
+
     # The jobs of one document, newest first.
     def for_document(self, document_id: str) -> list[JobRecord]:
         with Session(self.engine) as session:
