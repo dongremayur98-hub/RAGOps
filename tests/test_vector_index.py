@@ -103,3 +103,33 @@ def test_large_upserts_are_split_into_batches(index, monkeypatch):
 # Chroma sends anonymous usage data unless told not to.
 def test_telemetry_is_off(index):
     assert index.client.get_settings().anonymized_telemetry is False
+
+
+def test_search_returns_nearest_first_with_similarity(index):
+    index.upsert(
+        [make_chunk("doc-a", 0, "Far text."), make_chunk("doc-a", 1, "Near text.")],
+        [[0.0, 1.0, 0.0], [1.0, 0.0, 0.0]],
+    )
+
+    results = index.search([1.0, 0.0, 0.0], top_k=2)
+
+    assert [result.chunk_id for result in results] == ["doc-a:1:1", "doc-a:1:0"]
+    assert results[0].similarity == pytest.approx(1.0, abs=1e-5)
+    assert results[1].similarity == pytest.approx(0.0, abs=1e-5)
+    assert results[0].text == "Near text."
+    assert results[0].filename == "doc-a.pdf"
+    assert results[0].page_number == 1
+
+
+def test_search_can_be_limited_to_documents(index):
+    index.upsert([make_chunk("doc-a", 0)], [[1.0, 0.0, 0.0]])
+    index.upsert([make_chunk("doc-b", 0)], [[1.0, 0.0, 0.0]])
+
+    results = index.search([1.0, 0.0, 0.0], top_k=5, document_ids=["doc-b"])
+
+    assert [result.document_id for result in results] == ["doc-b"]
+
+
+# Asking before anything is ingested must give no sources, not a Chroma error.
+def test_search_of_an_empty_collection_returns_nothing(index):
+    assert index.search([1.0, 0.0, 0.0], top_k=5) == []

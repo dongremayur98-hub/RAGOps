@@ -4,7 +4,8 @@ Run from the repo root:
     uv run python scripts/ingest_folder.py ~/RAGOps-corpus/hr
 
 Each file prints one line. A file that is already ingested is skipped without any API call.
-The script exits with status 1 if any file failed, and stops when the daily budget is reached.
+The script exits with status 1 if any file failed, and stops at a daily limit (the budget, or
+Gemini's free-tier quota of 1,000 embedded texts per day); running it again resumes.
 """
 
 import argparse
@@ -12,7 +13,7 @@ import sys
 from pathlib import Path
 
 from ragops.config import Settings
-from ragops.providers.gemini import EMBEDDING_CALL_KIND, CostCapExceededError
+from ragops.providers.gemini import EMBEDDING_CALL_KIND, UsageLimitError
 from ragops.service import build_service
 
 
@@ -48,9 +49,10 @@ def main() -> int:
         label = f"[{position}/{len(pdf_paths)}] {pdf_path.relative_to(folder)}"
         try:
             result = service.ingest(pdf_path, pdf_path.name)
-        except CostCapExceededError as error:
+        except UsageLimitError as error:
             print(f"{label}: FAILED  {error}")
-            print("Stopping: the daily budget is reached, so every remaining file would fail.")
+            print("Stopping: a daily limit is reached, so every remaining file would fail.")
+            print("Run the same command again after it resets; failed files are retried.")
             counts["failed"] += 1
             break
         except Exception as error:  # report the file and carry on with the next one

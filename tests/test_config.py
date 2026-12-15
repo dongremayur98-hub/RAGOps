@@ -41,6 +41,11 @@ def test_defaults_match_the_plan():
     assert settings.chunk_overlap_tokens == 64
     assert settings.max_question_chars == 2000
     assert settings.max_embed_tokens_per_minute == 30_000
+    assert settings.retrieval_top_k == 6
+    assert settings.max_context_tokens == 6000
+    assert settings.generation_max_output_tokens == 1024
+    assert settings.generation_thinking_level == "minimal"
+    assert 0 < settings.min_similarity_to_answer < 1
     assert settings.data_dir == Path("data")
 
 
@@ -123,6 +128,11 @@ def test_empty_api_key_fails():
         ("max_llm_calls_per_day", 0),
         ("max_embed_requests_per_minute", 0),
         ("max_embed_tokens_per_minute", 0),
+        ("retrieval_top_k", 0),
+        ("min_similarity_to_answer", 1.5),
+        ("max_context_tokens", 0),
+        ("generation_max_output_tokens", 0),
+        ("generation_thinking_level", "extreme"),
         ("daily_budget_usd", 0),
     ],
 )

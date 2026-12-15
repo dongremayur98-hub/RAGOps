@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) passed with the key and is in review; it chose `generate_content` (ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once M0.2 is merged and the golden questions are reviewed. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline, `RagService.ingest`) is built and in review. M1.4 (retrieval and answering) is next.
+**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) passed with the key and is in review; it chose `generate_content` (ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once M0.2 is merged and the golden questions are reviewed. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline, `RagService.ingest`) and M1.4 (retrieval, grounded answers with validated citations, abstention, ask/list/delete, JSON logs and traces) are built and in review as stacked PRs. 5 of the 16 corpus PDFs are ingested; the rest wait for the free-tier daily embedding quota to reset. The abstention threshold (0.55) is provisional until it is calibrated on golden_v0.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -37,6 +37,7 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - **superpowers:** skills for TDD, debugging and planning.
 
   Plugins live in Claude Code's plugin folder, not in `.venv`. If a skill's process conflicts with this file, this file wins.
+- **Free-tier Gemini quota:** `gemini-embedding-2` allows 1,000 embedded texts per day (every chunk or query counts, not every request), resetting at midnight Pacific time. Plan real-data steps around it: a full corpus ingest (~1,661 chunks) takes two days, and every evaluation run spends one per question. `DailyQuotaExceededError` means "wait for the reset, or enable billing".
 - Postgres 17 + pgvector run natively via Homebrew (from P4). No Redis unless there are 2 or more API replicas.
 - Pin GitHub Actions to full commit SHAs with the version in a comment. `astral-sh/setup-uv` publishes no floating major tags.
 
@@ -51,6 +52,7 @@ uv run python scripts/fetch_corpus.py            # rebuild ~/RAGOps-corpus from 
 uv run python scripts/verify_golden_evidence.py  # every golden quote is on its cited page
 uv run python scripts/check_gemini.py             # needs the key; ~5 tiny calls with made-up text
 uv run python scripts/ingest_folder.py ~/RAGOps-corpus/<dept>  # needs the key; public PDFs only
+uv run python scripts/ask.py "<question>"   # needs the key; one query embedding + at most one LLM call
 ```
 
 The corpus PDFs live in `~/RAGOps-corpus/{hr,legal,finance}/`, outside git. Run Python that reads them with `uv run python -I`. Golden evidence is file + page + exact quote, never a chunk id, so the set survives chunking changes. Before a golden item depends on a fact being absent (an unanswerable question), search the whole corpus for it.
