@@ -85,7 +85,9 @@ def fake_embedder():
 class FakeLLM:
     """Stands in for Gemini generation: returns a preset answer and records every prompt.
 
-    Set .answer to change what it returns, or .error_to_raise to make it fail.
+    Set .answer to change what it returns, or .error_to_raise to make it fail. Query
+    rewrites (M3.4) return .rewrite (empty by default, which means "keep the question") and
+    .alternatives.
     """
 
     def __init__(self):
@@ -95,18 +97,24 @@ class FakeLLM:
             answer_found=True,
             sentences=[ModelSentence(text="Leave accrues every month.", source_ids=["S1"])],
         )
+        self.rewrite = ""
+        self.alternatives = []
         self.prompts = []
         self.error_to_raise = None
 
     def generate_json(self, prompt, schema, *, system_instruction):
         from ragops.providers.gemini import GenerationResult
+        from ragops.retrieval.query_transform import AlternativeQueries, RewrittenQuestion
 
         self.prompts.append(prompt)
         if self.error_to_raise is not None:
             raise self.error_to_raise
-        return GenerationResult(
-            value=self.answer, input_tokens=100, output_tokens=20, cost_usd=0.0001
-        )
+        value = self.answer
+        if schema is RewrittenQuestion:
+            value = RewrittenQuestion(question=self.rewrite)
+        elif schema is AlternativeQueries:
+            value = AlternativeQueries(queries=list(self.alternatives))
+        return GenerationResult(value=value, input_tokens=100, output_tokens=20, cost_usd=0.0001)
 
 
 # A fresh FakeLLM for each test.

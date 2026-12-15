@@ -126,3 +126,81 @@ def test_a_failing_reranker_keeps_the_original_order(fake_service, make_pdf, tmp
     record = json.loads(trace_path.read_text().splitlines()[0])
     assert "rerank_skipped" in record["stage_seconds"]
     assert "rerank" not in record["stage_seconds"]
+
+
+def latest_trace(tmp_path):
+    trace_path = next((tmp_path / "traces").glob("*.jsonl"))
+    return json.loads(trace_path.read_text().splitlines()[-1])
+
+
+# "And the other one?" alone can't be searched; rewritten with the history it finds page 2.
+def test_a_follow_up_is_rewritten_before_retrieval(fake_service, fake_llm, make_pdf, tmp_path):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_llm.rewrite = LEAVE_TEXT
+
+    answer = fake_service.ask("And the other one?", history=["How are payroll taxes withheld?"])
+
+    assert answer.sources[0].page_number == 2
+    assert "How are payroll taxes withheld?" in fake_llm.prompts[0]
+    record = latest_trace(tmp_path)
+    assert record["question_rewritten"] is True
+    assert "rewrite_follow_up" in record["stage_seconds"]
+
+
+def test_follow_up_rewriting_can_be_switched_off(fake_service, fake_llm, make_pdf, tmp_path):
+    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.settings = fake_service.settings.model_copy(update={"follow_up_rewriting": False})
+
+    fake_service.ask(LEAVE_TEXT, history=["An earlier question?"])
+
+    assert len(fake_llm.prompts) == 1  # only the answer call
+    assert latest_trace(tmp_path)["question_rewritten"] is False
+
+
+# The rewritten query decides what is found; similarity is still to the question as asked.
+def test_rewrite_searches_the_rewritten_query(fake_service, fake_llm, make_pdf):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.settings = fake_service.settings.model_copy(update={"query_transform": "rewrite"})
+    fake_llm.rewrite = PAYROLL_TEXT
+
+    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+
+    assert retrieved[0].page_number == 1  # the payroll page, found by the rewrite
+    assert retrieved[0].similarity < 0.99  # cosine to the leave question, not to the rewrite
+    assert "transform_query" in stage_seconds
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_multi_query_searches_every_phrasing(fake_service, fake_llm, make_pdf, strategy):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT, INVOICE_TEXT]), "leave.pdf")
+    use_strategy(fake_service, strategy)
+    fake_service.settings = fake_service.settings.model_copy(
+        update={"query_transform": "multi_query", "retrieval_top_k": 3}
+    )
+    fake_llm.alternatives = [INVOICE_TEXT, PAYROLL_TEXT]
+
+    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+
+    assert {chunk.page_number for chunk in retrieved} == {1, 2, 3}  # each phrasing found its page
+
+
+def test_neighbor_expansion_changes_the_context_not_the_retrieval(fake_service, make_pdf):
+    fake_service.settings = fake_service.settings.model_copy(
+        update={
+            "context_expansion": "neighbors",
+            "chunk_size_tokens": 128,
+            "chunk_overlap_tokens": 0,
+            "retrieval_top_k": 1,
+        }
+    )
+    long_page = "\n".join(f"Line {number} of the leave policy text." for number in range(45))
+    fake_service.ingest(make_pdf([long_page]), "leave.pdf")
+    assert fake_service.vector_index.count() > 1  # several chunks on one page
+
+    answer, retrieved, stage_seconds = fake_service.ask_with_details("leave policy")
+
+    expanded = answer.sources[0]
+    assert retrieved[0].text in expanded.text  # retrieval metrics see the plain chunk
+    assert len(expanded.text) > len(retrieved[0].text)  # a neighbor was added
+    assert expanded.chunk_id == retrieved[0].chunk_id  # the citation is unchanged
+    assert "expand_context" in stage_seconds

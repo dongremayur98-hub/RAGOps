@@ -1,0 +1,12 @@
+# Query rewriting: one LLM call turns each question into a search query.
+# Compare with baseline-vector.toml. Costs one LLM call per item (max_llm_calls_per_day).
+name = "query-rewrite"
+description = "Query rewriting: one LLM call turns each question into a search query."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+query_transform = "rewrite"

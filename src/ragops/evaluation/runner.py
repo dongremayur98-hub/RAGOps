@@ -192,9 +192,11 @@ def evaluate_item(
     row = {"id": item.id, "type": item.type, "split": item.split, "answerable": item.answerable}
     answer = None
     if mode == "retrieval":
-        retrieved, stage_seconds = service.retrieve(item.question)
+        retrieved, stage_seconds = service.retrieve(item.question, history=item.history or None)
     else:
-        answer, retrieved, stage_seconds = service.ask_with_details(item.question)
+        answer, retrieved, stage_seconds = service.ask_with_details(
+            item.question, history=item.history or None
+        )
 
     row["retrieved"] = [chunk.chunk_id for chunk in retrieved]
     row["similarities"] = [round(chunk.similarity, 4) for chunk in retrieved]

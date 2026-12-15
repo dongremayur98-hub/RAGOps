@@ -249,3 +249,26 @@ def test_committed_golden_v1_meets_the_plan():
     test_share = sum(1 for item in items if item.split == "test") / len(items)
     assert unanswerable / len(items) >= 0.15
     assert 0.2 <= test_share <= 0.4
+
+
+def test_follow_up_items_need_their_history():
+    import pytest
+    from pydantic import ValidationError
+
+    from ragops.evaluation.golden import GoldenItem
+
+    values = {
+        "id": "hr-099",
+        "question": "And for part-time staff?",
+        "answerable": True,
+        "reference_answer": "Pro rata.",
+        "evidence": [{"file": "hr/a.pdf", "page": 1, "quote": "pro rata"}],
+        "department": "hr",
+        "type": "follow-up",
+        "difficulty": "medium",
+        "source": "human",
+        "reviewed": True,
+    }
+    with pytest.raises(ValidationError, match="history"):
+        GoldenItem(**values)
+    assert GoldenItem(**values, history=["How much leave?"]).history == ["How much leave?"]
