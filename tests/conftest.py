@@ -224,6 +224,13 @@ def fresh_postgres_engine():
     return engine
 
 
+# fresh_postgres_engine for tests in any folder. Importing it from "conftest" would pick up
+# whichever conftest.py Python found first (tests/security has its own).
+@pytest.fixture
+def make_postgres_engine():
+    return fresh_postgres_engine
+
+
 # The same empty database on each backend the code supports: SQLite always, and PostgreSQL
 # when RAGOPS_TEST_DATABASE_URL names a server (CI starts one).
 @pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])

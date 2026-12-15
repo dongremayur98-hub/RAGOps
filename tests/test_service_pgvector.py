@@ -22,10 +22,8 @@ FORM_TEXT = "Form W-4 sets your federal income tax withholding."
 
 
 @pytest.fixture
-def pg_service(tmp_path, fake_embedder, fake_llm):
-    from conftest import fresh_postgres_engine
-
-    engine = fresh_postgres_engine()
+def pg_service(tmp_path, fake_embedder, fake_llm, make_postgres_engine):
+    engine = make_postgres_engine()
 
     def embed_query(question):
         return fake_embedder.embed_documents([Chunk("q", "q", "q", "q", 1, 0, question)])[0]

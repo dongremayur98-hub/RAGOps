@@ -28,16 +28,14 @@ READY_DETAILS = {
 
 # The same store, either kind, with a document repository on the same database.
 @pytest.fixture(params=["chroma", pytest.param("pgvector", marks=pytest.mark.postgres)])
-def store(request, tmp_path):
-    from conftest import fresh_postgres_engine
-
+def store(request, tmp_path, make_postgres_engine):
     if request.param == "chroma":
         engine = request.getfixturevalue("sqlite_engine")
 
         def make_index(name):
             return VectorIndex(tmp_path / "chroma", name)
     else:
-        engine = fresh_postgres_engine()
+        engine = make_postgres_engine()
 
         def make_index(name):
             return PgVectorIndex(engine, name, 768)
