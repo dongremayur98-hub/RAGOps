@@ -133,3 +133,10 @@ def test_search_can_be_limited_to_documents(index):
 # Asking before anything is ingested must give no sources, not a Chroma error.
 def test_search_of_an_empty_collection_returns_nothing(index):
     assert index.search([1.0, 0.0, 0.0], top_k=5) == []
+
+
+# A filter that names no documents searches nothing: no sources, not a Chroma error.
+def test_search_with_an_empty_document_filter_returns_nothing(index):
+    index.upsert([make_chunk("doc-a", 0)], [[1.0, 0.0, 0.0]])
+
+    assert index.search([1.0, 0.0, 0.0], top_k=5, document_ids=[]) == []

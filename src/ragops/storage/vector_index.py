@@ -94,6 +94,8 @@ class VectorIndex:
             return []  # Chroma refuses to search an empty collection
         where = None
         if document_ids is not None:
+            if not document_ids:
+                return []  # no documents chosen; Chroma rejects an empty "$in" list
             where = {"document_id": {"$in": list(document_ids)}}
         found = self.collection.query(
             query_embeddings=[query_vector],
