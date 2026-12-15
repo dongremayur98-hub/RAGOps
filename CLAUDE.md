@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0 in progress. M0.1 (scaffold, `Settings`, CI) is done. M0.2 (Gemini smoke test) waits for the key. M0.3 (architecture docs and ADRs) is in review.
+**Status:** Phase 0 in progress. M0.1 (scaffold, `Settings`, CI) and M0.3 (architecture docs and ADRs) are done. M0.2 (Gemini smoke test) waits for the key. M0.4 (public corpus + seed golden set) is in review; its 22 drafted questions stay `reviewed: false` until the owner checks each one.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -46,7 +46,11 @@ uv sync                                      # create .venv, install exactly wha
 uv run pytest -m "not live"                  # offline suite, what CI runs
 uv run pytest -m live                        # needs a Gemini API key, run by hand
 uv run ruff check . && uv run ruff format .
+uv run python scripts/fetch_corpus.py            # rebuild ~/RAGOps-corpus from eval/corpus_manifest.csv
+uv run python scripts/verify_golden_evidence.py  # every golden quote is on its cited page
 ```
+
+The corpus PDFs live in `~/RAGOps-corpus/{hr,legal,finance}/`, outside git. Run Python that reads them with `uv run python -I`. Golden evidence is file + page + exact quote, never a chunk id, so the set survives chunking changes. Before a golden item depends on a fact being absent (an unanswerable question), search the whole corpus for it.
 
 Planned, arriving with P0 and P1:
 
