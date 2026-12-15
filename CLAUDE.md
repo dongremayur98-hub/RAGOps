@@ -38,7 +38,7 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - **superpowers:** skills for TDD, debugging and planning.
 
   Plugins live in Claude Code's plugin folder, not in `.venv`. If a skill's process conflicts with this file, this file wins.
-- **Free-tier Gemini quota:** `gemini-embedding-2` allows 1,000 embedded texts per day (every chunk or query counts, not every request), resetting at midnight Pacific time. Plan real-data steps around it: a full corpus ingest (~1,661 chunks) takes two days, and every evaluation run spends one per question. `DailyQuotaExceededError` means "wait for the reset, or enable billing".
+- **Free-tier Gemini quota:** `gemini-embedding-2` allows 1,000 embedded texts per day (every chunk or query counts, not every request), resetting at midnight Pacific time. Plan real-data steps around it: a full corpus ingest (~1,661 chunks) takes two days, and every evaluation run spends one per question. `DailyQuotaExceededError` means "wait for the reset, or enable billing". Single-text question embeddings can still succeed after ingestion is refused (a few texts of the day's 1,000 remain, but not a whole batch), so a working `ask` doesn't mean the ingest quota is back.
 - Postgres 17 + pgvector run natively via Homebrew (from P4). No Redis unless there are 2 or more API replicas.
 - Pin GitHub Actions to full commit SHAs with the version in a comment. `astral-sh/setup-uv` publishes no floating major tags.
 
