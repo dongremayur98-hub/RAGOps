@@ -12,7 +12,7 @@ from pathlib import Path
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 
-from ragops.models import Chunk
+from ragops.models import Chunk, RetrievedChunk
 
 
 # Names the collection after everything that shapes its vectors, for example
@@ -83,3 +83,46 @@ class VectorIndex:
             return self.collection.count()
         found = self.collection.get(where={"document_id": document_id}, include=[])
         return len(found["ids"])
+
+    # Returns the top_k chunks most similar to the query vector, most similar first.
+    # document_ids, when given, limits the search to those documents.
+    def search(
+        self, query_vector: list[float], top_k: int, document_ids: list[str] | None = None
+    ) -> list[RetrievedChunk]:
+        chunk_total = self.collection.count()
+        if chunk_total == 0:
+            return []  # Chroma refuses to search an empty collection
+        where = None
+        if document_ids is not None:
+            if not document_ids:
+                return []  # no documents chosen; Chroma rejects an empty "$in" list
+            where = {"document_id": {"$in": list(document_ids)}}
+        found = self.collection.query(
+            query_embeddings=[query_vector],
+            n_results=min(top_k, chunk_total),
+            where=where,
+            include=["documents", "metadatas", "distances"],
+        )
+
+        # Chroma answers one list per query vector; we sent one.
+        results = []
+        for chunk_id, text, metadata, distance in zip(
+            found["ids"][0],
+            found["documents"][0],
+            found["metadatas"][0],
+            found["distances"][0],
+            strict=True,
+        ):
+            results.append(
+                RetrievedChunk(
+                    chunk_id=chunk_id,
+                    document_id=metadata["document_id"],
+                    filename=metadata["filename"],
+                    title=metadata["title"],
+                    page_number=metadata["page_number"],
+                    chunk_index=metadata["chunk_index"],
+                    text=text,
+                    similarity=1.0 - distance,  # cosine distance = 1 - cosine similarity
+                )
+            )
+        return results

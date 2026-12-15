@@ -1,25 +1,32 @@
 """Gemini, called directly through google-genai (ADR-0004). The only module that imports it.
 
-M1.3 adds document embedding. M1.4 adds query embedding and structured answers.
+It embeds documents and questions, and generates structured (JSON) answers.
 
-Three safeguards wrap every embedding request:
+Safeguards around every request:
 - the daily budget is checked first, and an exhausted budget stops the request (fail loudly);
-- requests are paced by tokens per minute, so the free-tier quota isn't hit and retried;
-- the response is checked: one vector per chunk, each of the configured size (ADR-0005).
+  generation also stops at the daily LLM call cap;
+- embedding requests are paced by tokens per minute, so the free-tier quota isn't hit;
+- every call is recorded in the usage ledger, and every response is checked (ADR-0005).
 """
 
+import json
 import math
 import time
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from google import genai
-from google.genai import types
+from google.genai import errors, types
+from pydantic import BaseModel
 
 from ragops.config import ModelPrice, Settings
 from ragops.models import Chunk
 from ragops.storage.usage_ledger import UsageLedger
 
-EMBEDDING_CALL_KIND = "embedding"  # how embedding calls are labeled in the usage ledger
+# How calls are labeled in the usage ledger.
+EMBEDDING_CALL_KIND = "embedding"
+QUERY_EMBEDDING_CALL_KIND = "query_embedding"
+GENERATION_CALL_KIND = "generation"
 
 # Verified on 2026-12-15: 100 texts in one request give the same vectors as one at a time.
 MAX_TEXTS_PER_EMBED_REQUEST = 100
@@ -31,12 +38,42 @@ EXTRA_TOKENS_PER_CHUNK = 32
 CHARACTERS_PER_TOKEN_ESTIMATE = 3
 
 
-class CostCapExceededError(RuntimeError):
+class UsageLimitError(RuntimeError):
+    """A daily cap or quota stops this call; nothing more will succeed until it resets."""
+
+
+class CostCapExceededError(UsageLimitError):
     """Today's estimated spend has reached the daily budget, so no request was sent."""
+
+
+class CallCapExceededError(UsageLimitError):
+    """Today's LLM calls have reached max_llm_calls_per_day, so no request was sent."""
+
+
+class DailyQuotaExceededError(UsageLimitError):
+    """Gemini refused the call because the project's daily quota for the model is used up.
+
+    The free tier counts every embedded text: 1,000 per day for gemini-embedding-2
+    (measured 2026-12-15), so one ingested document of 300 chunks uses 300.
+    """
 
 
 class UnexpectedEmbeddingResponseError(RuntimeError):
     """Gemini returned the wrong number of vectors, or vectors of the wrong size."""
+
+
+class UnexpectedGenerationResponseError(RuntimeError):
+    """Gemini's answer could not be read as the requested JSON (for example it was cut off)."""
+
+
+@dataclass(frozen=True)
+class GenerationResult:
+    """A parsed structured answer, with what it used and cost."""
+
+    value: BaseModel
+    input_tokens: int
+    output_tokens: int  # thinking tokens included, as Gemini bills them
+    cost_usd: float
 
 
 # Timeout and retries for every Gemini request. Each retry field is set explicitly, so an SDK
@@ -80,13 +117,30 @@ def chunks_per_request(settings: Settings) -> int:
     return max(1, min(MAX_TEXTS_PER_EMBED_REQUEST, fitting_chunks))
 
 
+# Turns a 429 for an exhausted *daily* quota into DailyQuotaExceededError, so callers can
+# stop instead of failing every remaining item. Per-minute 429s pass after a wait, so they
+# are left as they are (the SDK retries them).
+def _daily_quota_error(error: errors.ClientError, model: str) -> Exception:
+    if error.code == 429 and "PerDay" in json.dumps(error.details):
+        return DailyQuotaExceededError(
+            f"Gemini's daily quota for {model} is used up; it resets at midnight Pacific"
+            " time. Enabling billing in AI Studio raises it."
+        )
+    return error
+
+
 # The text Gemini embeds for a chunk, in the document format gemini-embedding-2 expects.
 def document_text_for_embedding(chunk: Chunk) -> str:
     return f"title: {chunk.title} | text: {chunk.text}"
 
 
+# The text Gemini embeds for a question, in the query format gemini-embedding-2 expects.
+def query_text_for_embedding(question: str) -> str:
+    return f"task: search result | query: {question}"
+
+
 class GeminiProvider:
-    """Embeds chunks with Gemini, within the budget and the per-minute limits."""
+    """Embeds chunks and questions, and generates JSON answers, within the caps."""
 
     # sleep and monotonic are passed in so tests can check the waits without waiting.
     def __init__(
@@ -111,37 +165,93 @@ class GeminiProvider:
     def embed_documents(self, chunks: list[Chunk]) -> list[list[float]]:
         vectors = []
         for start in range(0, len(chunks), self.chunks_per_request):
-            batch = chunks[start : start + self.chunks_per_request]
-            vectors.extend(self._embed_batch(batch))
+            texts = []
+            for chunk in chunks[start : start + self.chunks_per_request]:
+                texts.append(document_text_for_embedding(chunk))
+            vectors.extend(self._embed_texts(texts, EMBEDDING_CALL_KIND))
         return vectors
 
-    # Sends one request: wait for our turn, check the budget, send, record, check the answer.
-    def _embed_batch(self, batch: list[Chunk]) -> list[list[float]]:
+    # Returns the vector of one question. It shares the pacing with document embedding,
+    # because both count against the same per-minute quota.
+    def embed_query(self, question: str) -> list[float]:
+        return self._embed_texts([query_text_for_embedding(question)], QUERY_EMBEDDING_CALL_KIND)[0]
+
+    # Asks the generation model for JSON matching schema (a pydantic model) and returns it
+    # parsed. The budget and the daily LLM call cap are checked before anything is sent.
+    def generate_json(
+        self, prompt: str, schema: type[BaseModel], *, system_instruction: str
+    ) -> GenerationResult:
+        self._check_budget()
+        calls_today = self.ledger.calls_today(GENERATION_CALL_KIND)
+        if calls_today >= self.settings.max_llm_calls_per_day:
+            raise CallCapExceededError(
+                f"{calls_today} LLM calls today reached the daily cap of"
+                f" {self.settings.max_llm_calls_per_day}; raise RAGOPS_MAX_LLM_CALLS_PER_DAY"
+                " or wait until tomorrow (UTC)"
+            )
+
+        model = self.settings.generation_model
+        thinking_level = types.ThinkingLevel(self.settings.generation_thinking_level.upper())
+        try:
+            response = self.client.models.generate_content(
+                model=model,
+                contents=prompt,
+                config=types.GenerateContentConfig(
+                    system_instruction=system_instruction,
+                    response_mime_type="application/json",
+                    response_schema=schema,
+                    thinking_config=types.ThinkingConfig(thinking_level=thinking_level),
+                    max_output_tokens=self.settings.generation_max_output_tokens,
+                ),
+            )
+        except errors.ClientError as error:
+            raise _daily_quota_error(error, model) from error
+
+        # Record first: the call is billed even if its answer is unusable.
+        usage = response.usage_metadata
+        input_tokens = (usage.prompt_token_count or 0) if usage else 0
+        output_tokens = 0
+        if usage:
+            output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
+        cost = estimate_cost_usd(self.settings.model_prices[model], input_tokens, output_tokens)
+        self.ledger.record(GENERATION_CALL_KIND, model, input_tokens, output_tokens, cost)
+
+        if not isinstance(response.parsed, schema):
+            finish_reason = "unknown"
+            if response.candidates and response.candidates[0].finish_reason:
+                finish_reason = response.candidates[0].finish_reason.name
+            raise UnexpectedGenerationResponseError(
+                f"the model's answer could not be read as JSON (finish reason: {finish_reason})"
+            )
+        return GenerationResult(response.parsed, input_tokens, output_tokens, cost)
+
+    # Sends one embedding request: wait for our turn, check the budget, send, record, check.
+    def _embed_texts(self, texts: list[str], kind: str) -> list[list[float]]:
         self._wait_for_turn()
         self._check_budget()
 
-        texts = []
         contents = []
-        for chunk in batch:
-            text = document_text_for_embedding(chunk)
-            texts.append(text)
+        for text in texts:
             # One Content per text: a plain list of strings would return one averaged vector.
             contents.append(types.Content(parts=[types.Part(text=text)]))
 
         started_at = self.monotonic()
-        response = self.client.models.embed_content(
-            model=self.settings.embedding_model,
-            contents=contents,
-            config=types.EmbedContentConfig(
-                output_dimensionality=self.settings.embedding_dimensions
-            ),
-        )
+        try:
+            response = self.client.models.embed_content(
+                model=self.settings.embedding_model,
+                contents=contents,
+                config=types.EmbedContentConfig(
+                    output_dimensionality=self.settings.embedding_dimensions
+                ),
+            )
+        except errors.ClientError as error:
+            raise _daily_quota_error(error, self.settings.embedding_model) from error
 
         # Record first: the request is billed even if its answer turns out to be unusable.
         input_tokens = self._input_tokens(response, texts)
         price = self.settings.model_prices[self.settings.embedding_model]
         self.ledger.record(
-            EMBEDDING_CALL_KIND,
+            kind,
             self.settings.embedding_model,
             input_tokens,
             0,
@@ -149,7 +259,7 @@ class GeminiProvider:
         )
         self.next_request_allowed_at = started_at + self._seconds_between_requests(input_tokens)
 
-        return self._checked_vectors(response, len(batch))
+        return self._checked_vectors(response, len(texts))
 
     # Sleeps until the next request may start, if that moment hasn't come yet.
     def _wait_for_turn(self) -> None:

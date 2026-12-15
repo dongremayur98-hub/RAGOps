@@ -6,6 +6,7 @@ instead of failing later in the middle of a request.
 
 from datetime import date
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -58,6 +59,16 @@ class Settings(BaseSettings):
     # Chunking: starting values from the plan, tuned by experiment in Phase 3.
     chunk_size_tokens: int = Field(default=512, gt=0)
     chunk_overlap_tokens: int = Field(default=64, ge=0)
+
+    # Retrieval and answering.
+    retrieval_top_k: int = Field(default=6, gt=0)  # chunks retrieved per question
+    # Abstention gate: if the best chunk's cosine similarity is below this, the system says
+    # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
+    min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
+    max_context_tokens: int = Field(default=6000, gt=0)  # sources sent to the LLM, estimated
+    # Includes thinking tokens, so it also caps what thinking can cost.
+    generation_max_output_tokens: int = Field(default=1024, gt=0)
+    generation_thinking_level: Literal["minimal", "low", "medium", "high"] = "minimal"
 
     # Limits on what users can send.
     max_upload_mb: int = Field(default=25, gt=0)

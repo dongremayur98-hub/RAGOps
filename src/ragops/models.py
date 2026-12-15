@@ -41,6 +41,28 @@ class Chunk:
 
 
 @dataclass(frozen=True)
+class RetrievedChunk:
+    """A chunk found by a search, with how similar it is to the question."""
+
+    chunk_id: str
+    document_id: str
+    filename: str
+    title: str
+    page_number: int
+    chunk_index: int
+    text: str
+    similarity: float  # cosine similarity, 1 = same direction; shown to users as the score
+
+
+@dataclass(frozen=True)
+class AnswerSentence:
+    """One sentence of an answer and the ids of the sources it cites ("S1", "S2", ...)."""
+
+    text: str
+    source_ids: list[str]
+
+
+@dataclass(frozen=True)
 class ValidatedFile:
     """A file that passed every upload check, with the facts the document registry stores."""
 
@@ -83,3 +105,34 @@ class IngestionResult:
     ingested: bool
     empty_pages: int  # pages with no text after cleaning; they give no chunks
     stage_seconds: dict[str, float]  # time spent in parsing, chunking, embedding, indexing
+
+
+@dataclass(frozen=True)
+class Citation:
+    """A source an answer cites, with what a user needs to check it: file and page."""
+
+    source_id: str  # "S1", "S2", ... as numbered in the prompt
+    chunk_id: str
+    document_id: str
+    filename: str
+    title: str
+    page_number: int
+
+
+@dataclass(frozen=True)
+class Answer:
+    """The result of a question: a cited answer, or an abstention with its reason."""
+
+    answer_found: bool
+    sentences: list[AnswerSentence]  # every one cites at least one provided source
+    citations: list[Citation]  # each cited source once, in order of first citation
+    sources: list[RetrievedChunk]  # what the answer was based on (or what was found)
+    # Why there is no answer: no_sources, low_similarity, model_found_no_answer or
+    # no_cited_sentences. None when an answer was found.
+    abstain_reason: str | None
+    citation_problems: list[str]  # citations removed by validation; non-empty = flagged
+    prompt_version: str
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_usd: float = 0.0
+    trace_id: str = ""  # set by RagService, to find this answer's trace record

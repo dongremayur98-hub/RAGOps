@@ -109,7 +109,7 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | 11 | Versions | Same bytes deduplicate. New content for the same document is a new version; the "current" pointer switches only when the new version is `ready` | P4 |
 | 12 | Status tracking | `uploaded → parsing → chunking → embedding → indexing → ready`, or `failed(error)` from any stage. `failed → parsing` retries; any status can move to `deleting`. Each change is one conditional SQL `UPDATE`, so the check can't race. P4 adds a jobs table and a worker with retries | P1 (state machine built)/P4 |
 
-**Deletion.** Phase 1: mark `deleting`, delete the chunks, the file and the registry row, then verify that 0 chunks remain. Every step is safe to repeat. The registry refuses to delete a row unless its status is `deleting` (built), so the row can't disappear while chunks remain. Phase 4 adds soft delete (hidden from retrieval immediately) plus a purge job. Phase 5 adds audit events and cache invalidation.
+**Deletion** (built in M1.4, `RagService.delete_document`). Phase 1: mark `deleting`, delete the chunks and the file, verify that 0 chunks remain, then delete the registry row. Every step is safe to repeat. The registry refuses to delete a row unless its status is `deleting` (built), so the row can't disappear while chunks remain. Phase 4 adds soft delete (hidden from retrieval immediately) plus a purge job. Phase 5 adds audit events and cache invalidation.
 
 **Re-ingestion** (for example a new chunker) builds a *new* collection from the stored originals. Both are compared in an evaluation run before the old one is dropped.
 
@@ -118,20 +118,20 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | # | Stage | Phase | Notes |
 |---|---|---|---|
 | 1 | Receive question | P1 | Plus conversation id and an optional document filter |
-| 2 | Validate | P1 | Non-empty, at most 2,000 characters, control characters stripped, cost and rate caps checked (fail loudly) |
+| 2 | Validate | P1 (built) | Non-empty, at most 2,000 characters, control characters stripped, whitespace collapsed; the budget and the daily LLM call cap are checked before each call (fail loudly) |
 | 3 | Understand the query | P1 → P3 → P7 | P1 uses the current question only (history is shown but not used). P3 rewrites follow-ups into standalone questions. P7 routes simple vs complex |
 | 4 | Transform (rewrite, multi-query, HyDE) | P3 | Adopted only if evaluation shows a gain worth the extra LLM call |
 | 5 | Choose strategy | P3/P7 | `vector`, `bm25`, `hybrid_rrf` or `hybrid_rrf_rerank`; router to the agent in P7 |
-| 6 | Semantic search | P1 | Query embedded as `task: search result \| query: …`; top-k with filters |
+| 6 | Semantic search | P1 (built) | Query embedded as `task: search result \| query: …` (paced with document embedding); top-k (6) from Chroma with an optional document filter; similarity = 1 − cosine distance |
 | 7 | Keyword search (BM25) | P3/P4 | Catches exact codes, names and numbers that embeddings miss |
 | 8 | Hybrid fusion | P3 | Reciprocal Rank Fusion (k=60) or relative-score fusion, in our own `fusion.py` |
 | 9 | Authorization filters | P1/P5 | P1: optional document filter. P5: a **required `AccessContext`** becomes SQL WHERE plus Row-Level Security inside each search, plus a post-filter assertion |
 | 10 | Rerank | P3 | Top 30 → top 6. If the reranker fails, skip it and flag the answer |
-| 11 | Select context | P1/P3 | Dedupe, order, fit a ~6k-token budget. **Abstention gate:** if the best score is below a threshold (calibrated in P2), skip the LLM call |
-| 12 | Build the prompt | P1 | Rules first (benefits from implicit caching), then numbered `<source id="S1" file="…" page="…">` blocks marked as untrusted data, then the question |
-| 13 | Generate | P1 | Structured output `{answer_found, sentences: [{text, source_ids}]}`; explicit thinking level, timeout and retries; token usage goes to a cost ledger |
-| 14 | Validate citations | P1/P2 | Deterministic: cited ids ⊆ provided ids, and every sentence is cited. Invalid citations are removed and the answer flagged. P2 adds a judge check that each source supports its sentence |
-| 15 | Return the answer | P1 | Rendered as **plain text**, with sources (file, page), a retrieved-context inspector and the trace id |
+| 11 | Select context | P1 (built)/P3 | Dedupe by text, keep the ranking order, fit a ~6k-token budget. **Abstention gate:** if the best similarity is below `min_similarity_to_answer` (calibrated on golden_v0 in M1.4, recalibrated in P2), skip the LLM call |
+| 12 | Build the prompt | P1 (built) | Rules as the system instruction (static, so implicit caching can reuse them), then numbered `<source id="S1" file="…" page="…">` blocks of untrusted data with `&`, `<`, `>` and `"` escaped so a document can't close its block, then the question. `PROMPT_VERSION` is recorded in every trace |
+| 13 | Generate | P1 (built) | Structured output `{answer_found, sentences: [{text, source_ids}]}` via `response_schema`; explicit thinking level (minimal), output limit, timeout and retries; tokens (thinking counted as output) and estimated cost go to the usage ledger. Unparseable output (for example cut at `MAX_TOKENS`) is an error, not an empty answer |
+| 14 | Validate citations | P1 (built)/P2 | Deterministic: cited ids ⊆ provided ids, and every sentence is cited. Invalid ids are removed and the answer flagged; a sentence left without a source is dropped; if none is left, the system abstains. P2 adds a judge check that each source supports its sentence |
+| 15 | Return the answer | P1 (built) | `app/streamlit_app.py` renders every model and document string with `st.text` (no Markdown, no HTML), with sources (file, page), a retrieved-context inspector (similarity, page, text) and the trace id. Formatting lives in `presentation.py`, so it is tested without Streamlit |
 
 ```mermaid
 sequenceDiagram
@@ -243,7 +243,7 @@ The full threat model is written in Phase 5 (`docs/threat-model.md`). The princi
 - **Graceful degradation:** reranker down → skip and flag; LLM down → return the retrieved sources with "generation unavailable".
 - **Budgets:** per-question token and cost limits, daily caps, and per-run agent budgets (P7).
 - **Health checks** (P4): `/health/live` and `/health/ready`. Probes never call Gemini.
-- **Logs and traces** ([ADR-0009](adr/0009-observability-jsonl-then-langfuse.md)): JSON logs with a `trace_id`, and one JSONL trace record per question. Langfuse Cloud with masking in Phase 8.
+- **Logs and traces** ([ADR-0009](adr/0009-observability-jsonl-then-langfuse.md)): JSON logs with a `trace_id` (built in M1.4, `logging_setup.py`), and one JSONL trace record per question in `data/traces/<UTC date>.jsonl`: chunk ids and similarities, abstain reason, cited chunks, citation problems, prompt version, models, tokens, cost and stage timings. The question is stored only as a SHA-256 hash and a length, and no document text is stored. Langfuse Cloud with masking in Phase 8.
 - **Caching only when measured:** an embedding cache in P3, an exact-match answer cache in P8 keyed by tenant, ACL set, question, index version and config.
 
 ## 9. Repository layout

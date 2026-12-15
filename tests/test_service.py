@@ -1,6 +1,7 @@
 """Tests for RagService and build_service, the place where the real parts are wired together."""
 
 from ragops.config import Settings
+from ragops.logging_setup import TraceWriter
 from ragops.service import RagService, build_service
 from ragops.storage.document_registry import DocumentRegistry
 from ragops.storage.file_store import FileStore
@@ -30,10 +31,13 @@ def test_service_ingests_through_the_pipeline(tmp_path, make_pdf, fake_embedder)
     service = RagService(
         settings=settings,
         embed_documents=fake_embedder.embed_documents,
+        embed_query=lambda question: [1.0] + [0.0] * 767,
+        generate_json=None,
         vector_index=VectorIndex(tmp_path / "chroma", "chunks__test__768__sentence-512-64"),
         registry=DocumentRegistry(tmp_path / "registry.sqlite3"),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
+        traces=TraceWriter(tmp_path / "traces"),
     )
 
     result = service.ingest(make_pdf(["Employees accrue annual leave every month."]), "leave.pdf")
