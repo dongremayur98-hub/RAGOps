@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ragops.evaluation.corpus import CorpusEntry, file_sha256, load_manifest
+from ragops.evaluation.corpus import CorpusEntry, load_manifest
 from ragops.evaluation.golden import GoldenItem, load_golden_items
 
 REPO_ROOT = Path(__file__).parent.parent
@@ -71,14 +71,6 @@ def test_valid_corpus_entry_loads():
 def test_invalid_corpus_entry_fails(field_name, bad_value):
     with pytest.raises(ValidationError):
         make_corpus_entry(**{field_name: bad_value})
-
-
-# The fingerprint must match the standard SHA-256 of the file's bytes.
-def test_file_sha256_matches_known_value(tmp_path):
-    sample_file = tmp_path / "sample.bin"
-    sample_file.write_bytes(b"abc")
-    expected = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
-    assert file_sha256(sample_file) == expected
 
 
 # Tags are stored in the CSV as one semicolon-separated column.

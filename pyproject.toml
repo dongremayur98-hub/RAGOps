@@ -31,6 +31,8 @@ strict = true
 markers = [
     "live: calls a real external API and needs RAGOPS_GEMINI_API_KEY; run by hand with pytest -m live",
 ]
+# PyMuPDF's SWIG bindings trigger this on import under Python 3.12+; it is not our code to fix.
+filterwarnings = ["ignore:builtin type .* has no __module__ attribute:DeprecationWarning"]
 
 [tool.ruff]
 line-length = 100
