@@ -29,6 +29,8 @@ Use `gemini-embedding-2` at **768 dimensions**, with the prefixes above. Every t
   - Prefix conventions must be applied consistently, because there is no `task_type`.
   - **The list-aggregation trap (confirmed by M0.2 on 2026-12-15):** a plain list of 3 strings came back as **1 combined vector**. One `types.Content` per text returned 3 vectors of 768 dimensions, each with norm 1.0000. So one `Content` per text plus an assertion that vectors == texts is mandatory.
   - The vectors are locked to this vendor's model.
+  - **Batching and quota (measured in M1.3 on 2026-12-15, free tier):** requests of 20, 40 and 100 texts returned vectors identical to embedding each text alone (cosine 1.00000), including a text more than 8,192 tokens into the request. So 8,192 tokens is a limit per text, not per request. The free tier allowed roughly 39,000 to 51,000 embedding tokens per minute: 100 chunks (39,086 tokens) succeeded in a fresh minute but got `429 RESOURCE_EXHAUSTED` right after about 12,000 tokens of earlier calls. Ingestion therefore paces itself by tokens per minute (`RAGOPS_MAX_EMBED_TOKENS_PER_MINUTE`, default 30,000) and sends up to 100 texts per request.
+  - The Gemini API can't report truncation (`truncated` and `auto_truncate` are Vertex-only in google-genai 3.9.0). Chunks of at most 512 tokens stay far below the per-text limit.
 
 ## Revisit when
 An evaluation run shows another model or size is clearly better. Migration means re-embedding into a new collection or column named for the new model and size, then comparing both. The embedding cache (Phase 3) and the Batch API (if it supports embeddings, still unverified) reduce the cost.

@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) passed with the key and is in review; it chose `generate_content` (ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once M0.2 is merged and the golden questions are reviewed. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini provider, Chroma index, ingestion pipeline) is next.
+**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) passed with the key and is in review; it chose `generate_content` (ADR-0004). The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once M0.2 is merged and the golden questions are reviewed. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) and M1.2 (chunking, document registry, file store) are merged. M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline, `RagService.ingest`) is built and in review. M1.4 (retrieval and answering) is next.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -50,14 +50,16 @@ uv run ruff check . && uv run ruff format .
 uv run python scripts/fetch_corpus.py            # rebuild ~/RAGOps-corpus from eval/corpus_manifest.csv
 uv run python scripts/verify_golden_evidence.py  # every golden quote is on its cited page
 uv run python scripts/check_gemini.py             # needs the key; ~5 tiny calls with made-up text
+uv run python scripts/ingest_folder.py ~/RAGOps-corpus/<dept>  # needs the key; public PDFs only
 ```
 
 The corpus PDFs live in `~/RAGOps-corpus/{hr,legal,finance}/`, outside git. Run Python that reads them with `uv run python -I`. Golden evidence is file + page + exact quote, never a chunk id, so the set survives chunking changes. Before a golden item depends on a fact being absent (an unanswerable question), search the whole corpus for it.
 
-Planned, arriving with P0 and P1:
+Ingestion state lives in `data/` (ignored by git): `registry.sqlite3`, `usage.sqlite3` (calls, tokens and estimated cost per UTC day), `files/` and `chroma/`. Re-running `ingest_folder.py` skips documents that are already ready, with no API calls.
+
+Planned, arriving with P1:
 
 ```
-uv run python scripts/ingest_folder.py ~/RAGOps-corpus/<dept>
 uv run streamlit run app/streamlit_app.py
 uv run python scripts/eval_retrieval.py --dataset eval/datasets/golden_v0.jsonl
 ```

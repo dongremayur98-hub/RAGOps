@@ -68,6 +68,9 @@ class Settings(BaseSettings):
     # .env if your project's limits in AI Studio are smaller.
     max_llm_calls_per_day: int = Field(default=200, gt=0)
     max_embed_requests_per_minute: int = Field(default=30, gt=0)
+    # The free tier allowed about 39,000-51,000 embedding tokens per minute when measured
+    # (2026-12-15). Ingestion paces itself below this, so requests aren't refused with 429.
+    max_embed_tokens_per_minute: int = Field(default=30_000, gt=0)
     daily_budget_usd: float = Field(default=1.0, gt=0)
 
     # Paid-tier prices, used to estimate cost even on the free tier, so the budget cap

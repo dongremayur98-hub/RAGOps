@@ -70,3 +70,16 @@ class DocumentRecord:
     collection_name: str | None
     created_at: str  # ISO 8601 time in UTC
     updated_at: str
+
+
+@dataclass(frozen=True)
+class IngestionResult:
+    """What ingesting one file did, for the script or UI that asked for it."""
+
+    record: DocumentRecord  # the document's registry row after this call
+    created: bool  # a new registry row was made (False for a file uploaded before)
+    # This call ran the pipeline (a new file, or a retry of a failed one). False when an
+    # existing record was returned unchanged, for example a file that is already ready.
+    ingested: bool
+    empty_pages: int  # pages with no text after cleaning; they give no chunks
+    stage_seconds: dict[str, float]  # time spent in parsing, chunking, embedding, indexing
