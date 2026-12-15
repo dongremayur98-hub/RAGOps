@@ -77,6 +77,18 @@ def test_document_line_shows_status_size_and_failure_reason():
     assert failed == "leave.pdf · failed · 12 pages · IngestionError: no extractable text"
 
 
+# A raw API error can run to 1,000 characters; the list shows its start, the registry keeps
+# all of it.
+def test_document_line_shortens_a_long_failure_reason():
+    long_error = "ClientError: 429 RESOURCE_EXHAUSTED. " + "details " * 150
+
+    line = document_line(make_record("failed", long_error))
+
+    assert line.startswith("leave.pdf · failed · 12 pages · ClientError: 429 RESOURCE_EXHAUSTED.")
+    assert line.endswith("…")
+    assert len(line) < 200
+
+
 def test_upload_size_is_checked_before_writing():
     assert check_upload_size(25 * 1024 * 1024, 25) is None
     assert "larger than 25 MB" in check_upload_size(25 * 1024 * 1024 + 1, 25)
