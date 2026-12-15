@@ -1,0 +1,12 @@
+# Experiment 2: BM25 keyword search only.
+# Retrieval only: one query embedding per answerable dev item (cached after the first run).
+name = "bm25"
+description = "Experiment 2: BM25 keyword search only."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "bm25"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30

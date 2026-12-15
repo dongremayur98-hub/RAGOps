@@ -7,6 +7,7 @@ from ragops.evaluation.retrieval_metrics import (
     context_recall,
     hit_rate_at_k,
     mean,
+    percentile,
     recall_at_k,
     reciprocal_rank,
 )
@@ -54,3 +55,10 @@ def test_context_precision_and_recall_by_hand():
 def test_mean_of_nothing_is_none():
     assert mean([]) is None
     assert mean([1.0, 0.0, 0.5]) == 0.5
+
+
+# Nearest rank: p95 of 20 values is the 19th smallest; one value is its own every percentile.
+def test_percentile_uses_the_nearest_rank():
+    assert percentile([float(value) for value in range(20, 0, -1)], 0.95) == 19.0
+    assert percentile([1.0, 2.0, 3.0, 4.0], 0.50) == 2.0
+    assert percentile([5.0], 0.95) == 5.0

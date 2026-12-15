@@ -2,7 +2,8 @@
 
 The UI and the scripts call RagService and never the modules behind it. Its parts arrive as
 constructor arguments, so tests can pass fakes (for example a FakeEmbedder for Gemini).
-Use cases: ingest, ask (and retrieve, its search step), list_documents and delete_document.
+Use cases: ingest, ask (and retrieve, its search step; ask_with_details for evaluation),
+list_documents and delete_document.
 """
 
 import hashlib
@@ -101,6 +102,14 @@ class RagService:
     # Answers a question from the indexed documents (or only those in document_ids), with
     # page citations, or abstains. One trace record is written per question.
     def ask(self, question: str, document_ids: list[str] | None = None) -> Answer:
+        answer, _retrieved, _stage_seconds = self.ask_with_details(question, document_ids)
+        return answer
+
+    # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
+    # those sent to the model) and the seconds each stage took. One query embedding.
+    def ask_with_details(
+        self, question: str, document_ids: list[str] | None = None
+    ) -> tuple[Answer, list[RetrievedChunk], dict[str, float]]:
         question = self._clean_question(question)
         trace_id = uuid.uuid4().hex
         token = trace_id_var.set(trace_id)
@@ -132,7 +141,7 @@ class RagService:
                     }
                 },
             )
-            return answer
+            return answer, retrieved, stage_seconds
         finally:
             trace_id_var.reset(token)
 
