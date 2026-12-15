@@ -2,7 +2,7 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: Phase 0 (foundation) in progress.** The project scaffold, typed configuration and CI are in place. There is no RAG functionality yet.
+> **Status: Phase 0 (foundation) in progress.** The project scaffold, typed configuration, CI and architecture docs are in place. There is no RAG functionality yet.
 
 ## What it does
 
@@ -66,7 +66,7 @@ Each phase ends with working software, passing tests and measured results. There
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config and CI done) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI and docs done) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | — |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
@@ -75,6 +75,11 @@ Each phase ends with working software, passing tests and measured results. There
 | 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |
 | 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
 | 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | — |
+
+## Documentation
+
+- [Architecture](docs/architecture.md): how the pieces fit together, both pipelines, data and security, and what is built today versus planned.
+- [Architecture Decision Records](docs/adr/README.md): why each major technology was chosen, what was rejected, and when to revisit.
 
 ## Getting started
 

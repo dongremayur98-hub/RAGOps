@@ -8,9 +8,11 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0 in progress. M0.1 (scaffold, `Settings`, CI) is done. Next: M0.2 (Gemini smoke test).
+**Status:** Phase 0 in progress. M0.1 (scaffold, `Settings`, CI) is done. M0.2 (Gemini smoke test) waits for the key. M0.3 (architecture docs and ADRs) is in review.
 
-**Full blueprint:** `~/.claude/plans/pasted-content-id-9177-ragops-pure-sunbeam-of-53363f59-e708-4a7e-947d-1253fe31746e.md`. It covers architecture, the roadmap with acceptance criteria for each phase, the database design, the evaluation strategy, the security plan and the ADRs. In milestone M0.3 it becomes `docs/architecture.md` plus `docs/adr/0001…0010`. After that, the repo docs are the source of truth.
+**Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
+
+**Full blueprint:** `~/.claude/plans/pasted-content-id-9177-ragops-pure-sunbeam-of-53363f59-e708-4a7e-947d-1253fe31746e.md`. It still holds the details not yet moved into the repo: the acceptance criteria for each phase and milestone, the evaluation strategy and the full database columns.
 
 ## Roadmap
 
