@@ -66,7 +66,7 @@ Each phase ends with working software, passing tests and measured results. There
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI, docs, seed golden set and Gemini smoke test done; golden questions await review) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion and M1.4 retrieval and answering built; UI and baseline next) |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
