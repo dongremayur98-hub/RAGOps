@@ -1,6 +1,6 @@
 # 0004. Gemini through google-genai 3.x
 
-- **Status:** Accepted. The choice of API surface is pending the M0.2 smoke test.
+- **Status:** Accepted. API surface: `generate_content`, decided after the M0.2 smoke test (2026-12-15).
 - **Date:** 2026-12-15
 
 ## Context
@@ -23,16 +23,24 @@ Facts checked on 2026-12-15:
 - Timeouts and retries are always set explicitly.
 - **Free tier means public documents only.** Billing is enabled before any private document is uploaded.
 
-### API surface: Interactions API or `generate_content` (pending M0.2)
+### API surface: `generate_content` (decided after the M0.2 smoke test, 2026-12-15)
 The SDK offers two ways to call a model:
 - the **Interactions API** (`client.interactions.create`), which Google recommends for new code
 - **`client.models.generate_content`**, described as legacy but "fully supported"
 
-Known so far:
-- The Interactions API **stores interactions on Google's servers by default** (for `previous_interaction_id`). RAGOps would have to pass `store=False` on every call, because prompts contain retrieved document text.
-- `generate_content` is stateless and returns parsed Pydantic objects directly (`response.parsed`).
+`scripts/check_gemini.py` sent the same structured-output request (one numbered source, a JSON schema, minimal thinking) through both on `gemini-3.5-flash-lite`:
 
-`scripts/check_gemini.py` sends the same structured-output request through both. The choice is recorded here once it has run, comparing correctness of the JSON, token usage, latency and data handling.
+| | `generate_content` | Interactions API |
+|---|---|---|
+| Parsed JSON | `{'answer_found': True, 'answer': '1889'}` (correct) | identical |
+| Tokens (input / output / thinking) | 69 / 23 / 0 | 69 / 23 / 0 |
+| Latency (one call each) | 1.69 s | 2.06 s |
+| Result type | a Pydantic object (`response.parsed`) | text, parsed in our own code |
+| Data handling | stateless | **stored on Google's servers by default**; every call needs `store=False` |
+
+**Decision: use `generate_content`.** The two were equal on correctness and tokens, and one latency sample is not a difference. Data handling decides it. Prompts contain retrieved document text, and with the Interactions API a single forgotten `store=False` would leave that text on Google's servers. A stateless call cannot make that mistake. `response.parsed` also returns our Pydantic model directly, and its usage fields are the ones documented for cost accounting.
+
+**Revisit when** Google deprecates `generate_content`, or Phase 7's agent needs server-side conversation state.
 
 ## Alternatives considered
 - **OpenAI or Anthropic:** strong models, but no free tier to develop on.

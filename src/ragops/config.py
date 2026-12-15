@@ -4,10 +4,38 @@ Values are checked when Settings() is created, so a bad setting stops the app at
 instead of failing later in the middle of a request.
 """
 
+from datetime import date
 from pathlib import Path
 
-from pydantic import Field, SecretStr, model_validator
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class ModelPrice(BaseModel):
+    """Paid-tier price of one model, in US dollars per 1 million tokens."""
+
+    # Frozen because the default price objects are shared by every Settings instance.
+    model_config = ConfigDict(frozen=True)
+
+    input_usd_per_million_tokens: float = Field(ge=0)
+    # Gemini bills thinking tokens as output tokens.
+    output_usd_per_million_tokens: float = Field(ge=0)
+
+
+# Source: https://ai.google.dev/gemini-api/docs/pricing (Standard, paid tier, text input).
+DEFAULT_MODEL_PRICES = {
+    "gemini-3.5-flash-lite": ModelPrice(
+        input_usd_per_million_tokens=0.30, output_usd_per_million_tokens=2.50
+    ),
+    # Already the price from 2027-01-01 (until then 0.75 / 3.75): the judge is first used in P2.
+    "gemini-3.8-flash": ModelPrice(
+        input_usd_per_million_tokens=1.50, output_usd_per_million_tokens=7.50
+    ),
+    # Embedding models have no output tokens.
+    "gemini-embedding-2": ModelPrice(
+        input_usd_per_million_tokens=0.20, output_usd_per_million_tokens=0.0
+    ),
+}
 
 
 class Settings(BaseSettings):
@@ -36,10 +64,16 @@ class Settings(BaseSettings):
     max_pages: int = Field(default=500, gt=0)
     max_question_chars: int = Field(default=2000, gt=0)
 
-    # Cost and usage caps. Starting values: calibrate in M0.2 against the AI Studio rate limits.
+    # Cost and usage caps. The owner kept these defaults in M0.2 (2026-12-15). Lower them in
+    # .env if your project's limits in AI Studio are smaller.
     max_llm_calls_per_day: int = Field(default=200, gt=0)
     max_embed_requests_per_minute: int = Field(default=30, gt=0)
     daily_budget_usd: float = Field(default=1.0, gt=0)
+
+    # Paid-tier prices, used to estimate cost even on the free tier, so the budget cap
+    # already works when billing is switched on. Re-check them when prices_checked_on is old.
+    model_prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_MODEL_PRICES))
+    prices_checked_on: date = date(2026, 12, 15)
 
     # Uploaded originals, the document registry and the vector index live under this folder.
     data_dir: Path = Path("data")
@@ -52,4 +86,17 @@ class Settings(BaseSettings):
                 f"chunk_overlap_tokens ({self.chunk_overlap_tokens}) must be smaller than "
                 f"chunk_size_tokens ({self.chunk_size_tokens})"
             )
+        return self
+
+    # Every configured model needs a price; a missing one would be costed at $0 and
+    # silently switch off the budget cap.
+    @model_validator(mode="after")
+    def check_every_configured_model_has_a_price(self):
+        configured_models = [self.generation_model, self.judge_model, self.embedding_model]
+        for model_name in configured_models:
+            if model_name not in self.model_prices:
+                raise ValueError(
+                    f"No price for model '{model_name}'. Add it to RAGOPS_MODEL_PRICES "
+                    f"(see .env.example)."
+                )
         return self

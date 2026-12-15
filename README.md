@@ -2,7 +2,7 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: Phase 1 (basic RAG) in progress.** Phase 0 is done except the Gemini smoke test, which waits for an API key. PDF validation, page-wise parsing, text cleaning, page-bounded chunking, the document registry and the file store are built; embedding, the vector index, retrieval and answering are next. There is no question answering yet.
+> **Status: Phase 1 (basic RAG) in progress.** Phase 0 is done; its Gemini smoke test passed and is in review. PDF validation, page-wise parsing, text cleaning, page-bounded chunking, the document registry and the file store are built; embedding, the vector index, retrieval and answering are next. There is no question answering yet.
 
 ## What it does
 
@@ -66,7 +66,7 @@ Each phase ends with working software, passing tests and measured results. There
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI, docs and seed golden set done; Gemini smoke test waits for an API key) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI, docs, seed golden set and Gemini smoke test done; golden questions await review) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1 validation, parsing, cleaning and M1.2 chunking, registry, file store done) |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
