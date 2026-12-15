@@ -1,0 +1,87 @@
+"""Builds the vector collection of a chunking experiment from the stored originals (M3.1).
+
+    uv run python scripts/reindex.py --config eval/configs/chunk-256-32.toml --dry-run
+    uv run python scripts/reindex.py --config eval/configs/chunk-256-32.toml
+
+Chunking experiments need the same documents indexed once per chunking setup. Each setup has
+its own collection (its name holds the chunker id, for example
+chunks__gemini-embedding-2__768__sentence-256-32), so experiments never mix with the default
+index or with each other. The registry tracks the default index and is not changed.
+
+--dry-run chunks every ready document locally and counts the texts the embedding cache does
+not hold yet: that is what the run will cost (the free tier allows 1,000 texts a day). The
+real run is resumable: a document already in the collection is skipped, and a document
+stopped by a cap or the daily quota is embedded again from its cached batches.
+Then evaluate it: uv run python scripts/run_eval.py --config <the same config>
+"""
+
+import argparse
+import sys
+from pathlib import Path
+
+from ragops.config import Settings
+from ragops.evaluation.runner import load_config, resolve_settings
+from ragops.ingestion.pipeline import make_chunks, read_clean_pages
+from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
+from ragops.service import RagService, build_service
+from ragops.storage.embedding_cache import EmbeddingCache
+
+
+# Indexes every ready document into the service's collection, or with dry_run only counts.
+# Returns the totals; stops at the first UsageLimitError and says so in "stopped_by".
+def reindex(
+    service: RagService, embedding_cache: EmbeddingCache | None = None, dry_run: bool = False
+) -> dict:
+    settings = service.settings
+    totals = {"documents": 0, "already_indexed": 0, "chunks": 0, "uncached_texts": 0}
+    totals["stopped_by"] = None
+    for record in service.list_documents():
+        if record.status != "ready":
+            continue
+        totals["documents"] += 1
+        if service.vector_index.count(record.id) > 0:
+            totals["already_indexed"] += 1
+            continue
+        stored_path = service.file_store.path_for(record.id)
+        title, pages, _empty_pages = read_clean_pages(stored_path, record.filename, settings)
+        chunks = make_chunks(record.id, record.filename, title, pages, settings)
+        totals["chunks"] += len(chunks)
+        if embedding_cache is not None:
+            texts = {document_text_for_embedding(chunk) for chunk in chunks}
+            found = embedding_cache.get_many(
+                settings.embedding_model, settings.embedding_dimensions, sorted(texts)
+            )
+            totals["uncached_texts"] += len(texts) - len(found)
+        if dry_run:
+            continue
+        try:
+            vectors = service.embed_documents(chunks)
+        except UsageLimitError as error:
+            totals["stopped_by"] = f"{record.filename}: {type(error).__name__}: {error}"
+            break
+        service.vector_index.delete_document(record.id)
+        service.vector_index.upsert(chunks, vectors)
+        print(f"indexed {record.filename}: {len(chunks)} chunks")
+    return totals
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description="Build an experiment's vector collection.")
+    parser.add_argument("--config", type=Path, required=True, help="eval/configs/<name>.toml")
+    parser.add_argument("--dry-run", action="store_true", help="count, embed nothing")
+    arguments = parser.parse_args()
+
+    settings = resolve_settings(Settings(), load_config(arguments.config).settings)
+    service = build_service(settings)
+    embedding_cache = EmbeddingCache(settings.data_dir / "embedding_cache.sqlite3")
+    print(f"collection {service.vector_index.collection_name}")
+    totals = reindex(service, embedding_cache, dry_run=arguments.dry_run)
+    print(totals)
+    if totals["stopped_by"]:
+        print("stopped early; run the same command again after the reset")
+        return 2
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

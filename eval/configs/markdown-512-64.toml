@@ -1,0 +1,16 @@
+# Chunking: section-aware (Markdown headings first), 512 tokens, 64 overlap.
+# Build its collection first (costs embeddings; check with --dry-run):
+#   uv run python scripts/reindex.py --config eval/configs/markdown-512-64.toml
+# Compare with baseline-vector.toml (vector search on sentence-512-64).
+name = "markdown-512-64"
+description = "Chunking: section-aware (Markdown headings first), 512 tokens, 64 overlap."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+chunker = "markdown"
+chunk_size_tokens = 512
+chunk_overlap_tokens = 64

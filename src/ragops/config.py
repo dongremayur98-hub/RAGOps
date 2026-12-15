@@ -59,6 +59,10 @@ class Settings(BaseSettings):
     # Chunking: starting values from the plan, tuned by experiment in Phase 3.
     chunk_size_tokens: int = Field(default=512, gt=0)
     chunk_overlap_tokens: int = Field(default=64, ge=0)
+    # How pages are split (M3.1): "sentence" splits plain page text by sentences; "markdown"
+    # reads each page as Markdown and splits at its headings first, so a chunk stays in one
+    # section. Each setup gets its own vector collection.
+    chunker: Literal["sentence", "markdown"] = "sentence"
 
     # Retrieval and answering.
     retrieval_top_k: int = Field(default=6, gt=0)  # chunks retrieved per question

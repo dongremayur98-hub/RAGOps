@@ -12,6 +12,8 @@ from ragops.models import PageText, ParsedPdf
 
 # Stored with each document, so we know which parser produced its text if we ever re-ingest.
 PARSER_VERSION = f"pymupdf-{pymupdf.__version__}"
+# The Markdown reader (pymupdf4llm, shipped with PyMuPDF) for the section-aware chunker.
+MARKDOWN_PARSER_VERSION = f"pymupdf4llm-{pymupdf.__version__}"
 
 # A page with fewer visible characters than this is flagged as needing OCR. Blank and cover
 # pages are flagged too; that is harmless, because Phase 1 only reports the flag.
@@ -74,4 +76,36 @@ def parse_pdf(path: Path) -> ParsedPdf:
                 )
             )
 
+    return ParsedPdf(title=title, pages=pages)
+
+
+# Reads every page as Markdown: headings become "#" lines, so the section-aware chunker can
+# split at them. Page numbers and the title work as in parse_pdf. Page headers and footers
+# are kept: dropping them can drop real text at the top of a page. OCR stays off until P6.
+def parse_pdf_markdown(path: Path) -> ParsedPdf:
+    # Imported here: loading its layout model takes about a second, and only this chunker
+    # needs it.
+    import pymupdf4llm
+
+    with _open_pdf(path) as document:
+        title = (document.metadata.get("title") or "").strip() or None
+        page_count = document.page_count
+        page_results = pymupdf4llm.to_markdown(
+            document, page_chunks=True, use_ocr=False, show_progress=False
+        )
+
+    text_by_page = {}
+    for page_result in page_results:
+        text_by_page[page_result["metadata"]["page_number"]] = page_result["text"]
+    pages = []
+    for page_number in range(1, page_count + 1):
+        text = text_by_page.get(page_number, "")
+        visible_character_count = len("".join(text.split()))
+        pages.append(
+            PageText(
+                page_number=page_number,
+                text=text,
+                needs_ocr=visible_character_count < MIN_CHARACTERS_FOR_TEXT_PAGE,
+            )
+        )
     return ParsedPdf(title=title, pages=pages)

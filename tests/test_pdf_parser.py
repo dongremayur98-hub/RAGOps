@@ -106,3 +106,15 @@ def test_count_pages(make_pdf):
     path = make_pdf(["One", "Two"])
 
     assert count_pages(path) == 2
+
+
+# The Markdown reader keeps every page in place, numbered from 1, with its text.
+def test_markdown_parser_keeps_pages_and_text(make_pdf):
+    from ragops.ingestion.pdf_parser import parse_pdf_markdown
+
+    parsed = parse_pdf_markdown(make_pdf(["Payroll taxes are withheld.", "", "Leave accrues."]))
+
+    assert [page.page_number for page in parsed.pages] == [1, 2, 3]
+    assert "Payroll taxes are withheld." in parsed.pages[0].text
+    assert parsed.pages[1].needs_ocr is True  # an empty page
+    assert "Leave accrues." in parsed.pages[2].text

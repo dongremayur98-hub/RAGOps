@@ -206,3 +206,14 @@ def test_document_deleted_mid_ingest_keeps_the_original_error(parts, make_pdf):
 
     assert any("failed" in note for note in raised.value.__notes__)
     assert parts.registry.list_documents()[0].status == "deleting"
+
+
+# The markdown chunker reads pages with the Markdown parser and records both.
+def test_markdown_chunker_is_recorded(fake_service, make_pdf):
+    fake_service.settings = fake_service.settings.model_copy(update={"chunker": "markdown"})
+
+    result = fake_service.ingest(make_pdf(["Leave accrues every month."]), "leave.pdf")
+
+    assert result.record.chunker_id == "markdown-512-64"
+    assert result.record.parser_version.startswith("pymupdf4llm-")
+    assert result.record.status == "ready"
