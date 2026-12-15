@@ -2,7 +2,7 @@
 
 The UI and the scripts call RagService and never the modules behind it. Its parts arrive as
 constructor arguments, so tests can pass fakes (for example a FakeEmbedder for Gemini).
-Use cases: ingest, ask, list_documents and delete_document.
+Use cases: ingest, ask (and retrieve, its search step), list_documents and delete_document.
 """
 
 import hashlib
@@ -20,8 +20,10 @@ from ragops.generation.answer import answer_question
 from ragops.ingestion.chunking import chunker_id
 from ragops.ingestion.pipeline import ingest_file
 from ragops.logging_setup import TraceWriter, trace_id_var
-from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult
+from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, RetrievedChunk
 from ragops.providers.gemini import GeminiProvider, build_client
+from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
+from ragops.retrieval.keyword import keyword_search
 from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
 from ragops.storage.file_store import FileStore
 from ragops.storage.usage_ledger import UsageLedger
@@ -102,16 +104,7 @@ class RagService:
         trace_id = uuid.uuid4().hex
         token = trace_id_var.set(trace_id)
         try:
-            stage_seconds = {}
-            started = time.perf_counter()
-            query_vector = self.embed_query(question)
-            stage_seconds["embed_query"] = time.perf_counter() - started
-
-            started = time.perf_counter()
-            retrieved = self.vector_index.search(
-                query_vector, self.settings.retrieval_top_k, document_ids
-            )
-            stage_seconds["search"] = time.perf_counter() - started
+            retrieved, stage_seconds = self.retrieve(question, document_ids)
 
             started = time.perf_counter()
             answer = answer_question(question, retrieved, self.settings, self.generate_json)
@@ -141,6 +134,68 @@ class RagService:
             return answer
         finally:
             trace_id_var.reset(token)
+
+    # Finds the best retrieval_top_k chunks for a question with the configured strategy, best
+    # first, and returns how long each stage took. Every chunk carries its cosine similarity
+    # to the question, whatever the strategy, so the abstention gate and the score shown to
+    # users keep one meaning. That is why bm25 also embeds the question.
+    def retrieve(
+        self, question: str, document_ids: list[str] | None = None
+    ) -> tuple[list[RetrievedChunk], dict[str, float]]:
+        settings = self.settings
+        strategy = settings.retrieval_strategy
+        stage_seconds = {}
+        started = time.perf_counter()
+        query_vector = self.embed_query(question)
+        stage_seconds["embed_query"] = time.perf_counter() - started
+
+        if strategy == "vector":
+            started = time.perf_counter()
+            retrieved = self.vector_index.search(
+                query_vector, settings.retrieval_top_k, document_ids
+            )
+            stage_seconds["vector_search"] = time.perf_counter() - started
+            return retrieved, stage_seconds
+
+        started = time.perf_counter()
+        allowed_chunks = []
+        for chunk in self.vector_index.all_chunks():
+            if document_ids is None or chunk.document_id in document_ids:
+                allowed_chunks.append(chunk)
+        keyword_scored = keyword_search(allowed_chunks, question, settings.fusion_candidates)
+        stage_seconds["keyword_search"] = time.perf_counter() - started
+
+        if strategy == "bm25":
+            ranked = keyword_scored
+        else:
+            started = time.perf_counter()
+            vector_found = self.vector_index.search(
+                query_vector, settings.fusion_candidates, document_ids
+            )
+            stage_seconds["vector_search"] = time.perf_counter() - started
+            vector_scored = []
+            for chunk in vector_found:
+                vector_scored.append((chunk.chunk_id, chunk.similarity))
+            if strategy == "hybrid_rrf":
+                vector_ids = [chunk_id for chunk_id, _score in vector_scored]
+                keyword_ids = [chunk_id for chunk_id, _score in keyword_scored]
+                ranked = reciprocal_rank_fusion([vector_ids, keyword_ids], settings.rrf_k)
+            else:
+                ranked = relative_score_fusion(vector_scored, keyword_scored, settings.fusion_alpha)
+
+        # One more lookup gives the chosen chunks their text, metadata and cosine similarity,
+        # then they are put back in the fused order.
+        started = time.perf_counter()
+        top_ids = [chunk_id for chunk_id, _score in ranked[: settings.retrieval_top_k]]
+        found_by_id = {}
+        for chunk in self.vector_index.search(query_vector, len(top_ids), chunk_ids=top_ids):
+            found_by_id[chunk.chunk_id] = chunk
+        retrieved = []
+        for chunk_id in top_ids:
+            if chunk_id in found_by_id:  # absent only if deleted in between
+                retrieved.append(found_by_id[chunk_id])
+        stage_seconds["similarity_lookup"] = time.perf_counter() - started
+        return retrieved, stage_seconds
 
     # Removes control characters and extra whitespace, then checks the length.
     def _clean_question(self, question: str) -> str:
@@ -173,6 +228,7 @@ def _trace_record(trace_id, question, document_ids, retrieved, answer, stage_sec
         "question_sha256": hashlib.sha256(question.encode()).hexdigest(),
         "question_length": len(question),
         "document_filter": document_ids,
+        "retrieval_strategy": settings.retrieval_strategy,
         "retrieved": retrieved_entries,
         "answer_found": answer.answer_found,
         "abstain_reason": answer.abstain_reason,

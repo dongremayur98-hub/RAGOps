@@ -121,10 +121,10 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | 2 | Validate | P1 (built) | Non-empty, at most 2,000 characters, control characters stripped, whitespace collapsed; the budget and the daily LLM call cap are checked before each call (fail loudly) |
 | 3 | Understand the query | P1 → P3 → P7 | P1 uses the current question only (history is shown but not used). P3 rewrites follow-ups into standalone questions. P7 routes simple vs complex |
 | 4 | Transform (rewrite, multi-query, HyDE) | P3 | Adopted only if evaluation shows a gain worth the extra LLM call |
-| 5 | Choose strategy | P3/P7 | `vector`, `bm25`, `hybrid_rrf` or `hybrid_rrf_rerank`; router to the agent in P7 |
+| 5 | Choose strategy | P3 (built: M3.2)/P7 | `RagService.retrieve` follows `retrieval_strategy`: `vector` (default until an evaluation run picks another), `bm25`, `hybrid_rrf` or `hybrid_relative`; M3.3 adds rerank; router to the agent in P7. Every strategy embeds the question, and every returned chunk carries its cosine similarity (keyword-only hits get theirs from Chroma by id), so the abstention gate and the shown score keep one meaning |
 | 6 | Semantic search | P1 (built) | Query embedded as `task: search result \| query: …` (paced with document embedding); top-k (6) from Chroma with an optional document filter; similarity = 1 − cosine distance |
-| 7 | Keyword search (BM25) | P3/P4 | Catches exact codes, names and numbers that embeddings miss |
-| 8 | Hybrid fusion | P3 | Reciprocal Rank Fusion (k=60) or relative-score fusion, in our own `fusion.py` |
+| 7 | Keyword search (BM25) | P3 (built: M3.2)/P4 | Catches exact codes, names and numbers that embeddings miss. `retrieval/keyword.py` wraps LlamaIndex `BM25Retriever` (stemmed, English stopwords). Token pattern `\w+` instead of the default `\w\w+`, so "Table 1-1" and "Form W-4" keep their identifying parts. The document filter is applied before the index is built (strict; `BM25Retriever`'s own filters only zero scores). Zero-score chunks are dropped. The index is rebuilt per question (~0.1 s for 673 chunks), a measured shortcut until P4 |
+| 8 | Hybrid fusion | P3 (built: M3.2) | `retrieval/fusion.py`: Reciprocal Rank Fusion, Σ 1/(k + rank) with ranks from 1 and k = `rrf_k` (60), or relative-score fusion (min-max scaled, `fusion_alpha` × vector + (1 − alpha) × BM25). Each search returns `fusion_candidates` (30); ties keep first-seen order, vector list first |
 | 9 | Authorization filters | P1/P5 | P1: optional document filter. P5: a **required `AccessContext`** becomes SQL WHERE plus Row-Level Security inside each search, plus a post-filter assertion |
 | 10 | Rerank | P3 | Top 30 → top 6. If the reranker fails, skip it and flag the answer |
 | 11 | Select context | P1 (built)/P3 | Dedupe by text, keep the ranking order, fit a ~6k-token budget. **Abstention gate:** if the best similarity is below `min_similarity_to_answer` (calibrated on golden_v0 in M1.4, recalibrated in P2), skip the LLM call |
@@ -277,7 +277,7 @@ RAGOps/
 Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
-- **P3:** `retrieval/` keyword, fusion, rerank, query_transform and context; `storage/embedding_cache.py`.
+- **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py`.
 - **P4:** `db/` with Alembic `migrations/`, `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.

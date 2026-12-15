@@ -1,0 +1,78 @@
+"""Tests for RagService.retrieve: each retrieval strategy, document filters and similarities.
+
+Real Chroma and real BM25; fake Gemini parts (conftest.py). The fake embedder gives a question
+equal to a chunk's text that chunk's own vector (similarity 1.0).
+"""
+
+import json
+
+import pytest
+
+PAYROLL_TEXT = "Payroll taxes are withheld from every paycheck."
+LEAVE_TEXT = "Employees accrue annual leave every month."
+INVOICE_TEXT = "Invoices need approval."
+STRATEGIES = ["vector", "bm25", "hybrid_rrf", "hybrid_relative"]
+
+
+# Switches the service to another strategy, as RAGOPS_RETRIEVAL_STRATEGY would.
+def use_strategy(service, strategy):
+    service.settings = service.settings.model_copy(update={"retrieval_strategy": strategy})
+    return service
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_every_strategy_finds_the_matching_page_first(fake_service, make_pdf, strategy):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    use_strategy(fake_service, strategy)
+
+    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+
+    assert retrieved[0].page_number == 2
+    assert "embed_query" in stage_seconds
+
+
+# The abstention gate and the score shown to users are cosine similarities, so chunks found
+# only by BM25 must carry theirs too, not a BM25 or fused score.
+@pytest.mark.parametrize("strategy", ["bm25", "hybrid_rrf", "hybrid_relative"])
+def test_retrieved_chunks_carry_their_cosine_similarity(fake_service, make_pdf, strategy):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    query_vector = fake_service.embed_query(LEAVE_TEXT)
+    expected = {}
+    for chunk in fake_service.vector_index.search(query_vector, 10):
+        expected[chunk.chunk_id] = chunk.similarity
+    use_strategy(fake_service, strategy)
+
+    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+
+    assert retrieved[0].similarity == pytest.approx(1.0, abs=1e-5)
+    for chunk in retrieved:
+        assert chunk.similarity == pytest.approx(expected[chunk.chunk_id], abs=1e-5)
+
+
+# Filter strictness: a filtered-out document never comes back, even when it is the only
+# one that matches. (BM25Retriever's own filter only zeroes scores, so it can leak.)
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_document_filter_is_strict(fake_service, make_pdf, strategy):
+    fake_service.ingest(make_pdf([LEAVE_TEXT], filename="a.pdf"), "a.pdf")
+    invoices = fake_service.ingest(make_pdf([INVOICE_TEXT], filename="b.pdf"), "b.pdf")
+    use_strategy(fake_service, strategy)
+
+    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT, [invoices.record.id])
+
+    for chunk in retrieved:
+        assert chunk.document_id == invoices.record.id
+    if strategy == "bm25":
+        assert retrieved == []  # the invoice shares no word with the question
+
+
+def test_ask_with_bm25_answers_and_traces_the_strategy(fake_service, make_pdf, tmp_path):
+    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    use_strategy(fake_service, "bm25")
+
+    answer = fake_service.ask(LEAVE_TEXT)
+
+    assert answer.answer_found is True
+    trace_path = next((tmp_path / "traces").glob("*.jsonl"))
+    record = json.loads(trace_path.read_text().splitlines()[0])
+    assert record["retrieval_strategy"] == "bm25"
+    assert "keyword_search" in record["stage_seconds"]

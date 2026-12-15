@@ -35,6 +35,11 @@ def describe_run(service: RagService, settings: Settings, dataset: Path, kind: s
         "embedding_dimensions": settings.embedding_dimensions,
         "chunk_size_tokens": settings.chunk_size_tokens,
         "chunk_overlap_tokens": settings.chunk_overlap_tokens,
+        "retrieval_strategy": settings.retrieval_strategy,
+        "retrieval_top_k": settings.retrieval_top_k,
+        "fusion_candidates": settings.fusion_candidates,
+        "rrf_k": settings.rrf_k,
+        "fusion_alpha": settings.fusion_alpha,
     }
 
 

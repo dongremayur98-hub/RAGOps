@@ -142,6 +142,25 @@ def test_search_with_an_empty_document_filter_returns_nothing(index):
     assert index.search([1.0, 0.0, 0.0], top_k=5, document_ids=[]) == []
 
 
+# Hybrid search asks for the similarity of chunks BM25 found, by id.
+def test_search_can_be_limited_to_chunk_ids(index):
+    index.upsert(
+        [make_chunk("doc-a", 0), make_chunk("doc-a", 1), make_chunk("doc-a", 2)],
+        [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.6, 0.8, 0.0]],
+    )
+
+    results = index.search([1.0, 0.0, 0.0], top_k=5, chunk_ids=["doc-a:1:1", "doc-a:1:2"])
+
+    assert [result.chunk_id for result in results] == ["doc-a:1:2", "doc-a:1:1"]
+    assert results[0].similarity == pytest.approx(0.6, abs=1e-5)
+
+
+def test_search_with_no_chunk_ids_returns_nothing(index):
+    index.upsert([make_chunk("doc-a", 0)], [[1.0, 0.0, 0.0]])
+
+    assert index.search([1.0, 0.0, 0.0], top_k=5, chunk_ids=[]) == []
+
+
 # Candidate drafting samples from every indexed chunk, so it needs each one's text and place.
 def test_all_chunks_returns_every_chunk_with_text_and_metadata(index):
     chunks = [make_chunk("doc-a", 0, "First text."), make_chunk("doc-b", 0, "Second text.")]

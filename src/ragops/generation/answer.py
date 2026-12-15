@@ -74,7 +74,7 @@ def _abstain(reason: str, sources: list[RetrievedChunk], **usage) -> Answer:
     )
 
 
-# Answers one question from the retrieved chunks (most similar first). generate_json is the
+# Answers one question from the retrieved chunks (best ranked first). generate_json is the
 # Gemini provider's method, or a FakeLLM's in tests.
 def answer_question(
     question: str,
