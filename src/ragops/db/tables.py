@@ -204,6 +204,7 @@ class MessageCitation(Base):
     document_id: Mapped[str] = mapped_column(String(36))
     filename: Mapped[str] = mapped_column(String(500))
     page_number: Mapped[int] = mapped_column(Integer)
+    title: Mapped[str | None] = mapped_column(String(500))  # added by migration 0003
 
     __table_args__ = (Index("citations_by_message", "message_id"),)
 

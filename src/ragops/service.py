@@ -19,9 +19,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ragops.config import Settings
+from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
 from ragops.db.jobs import JobQueue
+from ragops.db.tables import utc_now
 from ragops.generation.answer import answer_question
 from ragops.ingestion.pipeline import (
     error_summary,
@@ -33,6 +35,7 @@ from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import (
     Answer,
     Chunk,
+    ConversationRecord,
     DocumentRecord,
     IngestionResult,
     JobRecord,
@@ -87,6 +90,7 @@ class RagService:
         vector_index: ChunkIndex,
         registry: DocumentRepository,
         jobs: JobQueue,
+        conversations: ConversationRepository,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
@@ -102,6 +106,7 @@ class RagService:
         self.vector_index = vector_index
         self.registry = registry
         self.jobs = jobs
+        self.conversations = conversations
         self.file_store = file_store
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
@@ -266,6 +271,32 @@ class RagService:
     ) -> Answer:
         answer, _retrieved, _stage_seconds = self.ask_with_details(question, document_ids, history)
         return answer
+
+    # Answers a question inside one of the user's conversations, or a new one when
+    # conversation_id is None, and stores the question and answer. The conversation's earlier
+    # questions are the follow-up history. Nothing is stored for a rejected question.
+    def chat(
+        self,
+        user_id: str,
+        question: str,
+        conversation_id: str | None = None,
+        document_ids: list[str] | None = None,
+    ) -> tuple[ConversationRecord, Answer]:
+        conversation = None
+        history = []
+        if conversation_id is not None:
+            conversation = self.conversations.get(conversation_id, user_id)
+            if conversation is None:
+                raise ConversationNotFoundError(f"no conversation with id {conversation_id}")
+            history = self.conversations.earlier_questions(conversation_id)
+        asked_at = utc_now()
+        answer = self.ask(question, document_ids, history)
+        answered_at = utc_now()
+        cleaned = self._clean_question(question)
+        if conversation is None:
+            conversation = self.conversations.create(user_id, cleaned, asked_at)
+        self.conversations.add_exchange(conversation.id, cleaned, answer, asked_at, answered_at)
+        return conversation, answer
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.
@@ -566,6 +597,7 @@ def build_service(settings: Settings) -> RagService:
         vector_index=vector_index,
         registry=DocumentRepository(engine),
         jobs=JobQueue(engine, settings.job_lease_seconds, settings.job_retry_seconds),
+        conversations=ConversationRepository(engine),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),

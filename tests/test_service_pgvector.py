@@ -5,6 +5,7 @@ strategy, and delete, through the real pipeline with the fake Gemini parts. Post
 import pytest
 
 from ragops.config import Settings
+from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.jobs import JobQueue
 from ragops.logging_setup import TraceWriter
@@ -37,6 +38,7 @@ def pg_service(tmp_path, fake_embedder, fake_llm):
         vector_index=PgVectorIndex(engine, "chunks__test__768__sentence-512-64", 768),
         registry=DocumentRepository(engine),
         jobs=JobQueue(engine, lease_seconds=1800, retry_seconds=30),
+        conversations=ConversationRepository(engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
