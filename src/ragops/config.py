@@ -69,6 +69,10 @@ class Settings(BaseSettings):
     # Includes thinking tokens, so it also caps what thinking can cost.
     generation_max_output_tokens: int = Field(default=1024, gt=0)
     generation_thinking_level: Literal["minimal", "low", "medium", "high"] = "minimal"
+    # Answer judges (P2). Fixed, so judge results stay comparable between runs; claim lists
+    # are longer than answers, and judging is worth some thinking.
+    judge_max_output_tokens: int = Field(default=2048, gt=0)
+    judge_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
 
     # Limits on what users can send.
     max_upload_mb: int = Field(default=25, gt=0)
@@ -78,6 +82,8 @@ class Settings(BaseSettings):
     # Cost and usage caps. The owner kept these defaults in M0.2 (2026-12-15). Lower them in
     # .env if your project's limits in AI Studio are smaller.
     max_llm_calls_per_day: int = Field(default=200, gt=0)
+    # Judge calls have their own cap, so an evaluation run can't use up the app's answers.
+    max_judge_calls_per_day: int = Field(default=250, gt=0)
     max_embed_requests_per_minute: int = Field(default=30, gt=0)
     # The free tier allowed about 39,000-51,000 embedding tokens per minute when measured
     # (2026-12-15). Ingestion paces itself below this, so requests aren't refused with 429.
