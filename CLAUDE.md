@@ -28,6 +28,12 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - avoid PyTorch-based dependencies unless evaluation justifies them
   - run at most 2 heavy processes at a time
 - Use Python 3.12, managed by uv. The python.org 3.12 install fails SSL verification for stdlib `urllib`, so prefer uv's Python.
+- **Install packages only into the project's `.venv`**, with `uv add` (or `uv add --dev` for dev tools). Never install anything system-wide without the owner's approval. That means no plain `pip install` (global, `--user` or `sudo`), `uv tool install`, `brew install` or `npm install -g`.
+- Claude Code plugins enabled for this project (in `.claude/settings.json`):
+  - **context7:** a remote docs server; nothing runs locally. Queries go to context7.com, so never put document text or secrets in them.
+  - **superpowers:** skills for TDD, debugging and planning.
+
+  Plugins live in Claude Code's plugin folder, not in `.venv`. If a skill's process conflicts with this file, this file wins.
 - Postgres 17 + pgvector run natively via Homebrew (from P4). No Redis unless there are 2 or more API replicas.
 - Pin GitHub Actions to full commit SHAs with the version in a comment. `astral-sh/setup-uv` publishes no floating major tags.
 
