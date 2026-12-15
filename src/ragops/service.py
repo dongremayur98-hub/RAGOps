@@ -24,6 +24,7 @@ from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, Retrie
 from ragops.providers.gemini import GeminiProvider, build_client
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
 from ragops.retrieval.keyword import keyword_search
+from ragops.retrieval.rerank import CohereReranker, RerankError
 from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.file_store import FileStore
@@ -57,11 +58,14 @@ class RagService:
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
+        rerank: Callable[[str, list[str], int], list[tuple[int, float]]] | None = None,
     ):
         self.settings = settings
         self.embed_documents = embed_documents
         self.embed_query = embed_query
         self.generate_json = generate_json
+        # Orders candidate texts for a question (retrieval/rerank.py), or None: no reranking.
+        self.rerank = rerank
         self.traces = traces
         self.vector_index = vector_index
         self.registry = registry
@@ -147,12 +151,15 @@ class RagService:
     # Finds the best retrieval_top_k chunks for a question with the configured strategy, best
     # first, and returns how long each stage took. Every chunk carries its cosine similarity
     # to the question, whatever the strategy, so the abstention gate and the score shown to
-    # users keep one meaning. That is why bm25 also embeds the question.
+    # users keep one meaning. That is why bm25 also embeds the question. With a reranker,
+    # rerank_candidates chunks are found first and the reranker picks the best of them.
     def retrieve(
         self, question: str, document_ids: list[str] | None = None
     ) -> tuple[list[RetrievedChunk], dict[str, float]]:
         settings = self.settings
         strategy = settings.retrieval_strategy
+        reranking = self.rerank is not None
+        keep = settings.rerank_candidates if reranking else settings.retrieval_top_k
         stage_seconds = {}
         started = time.perf_counter()
         query_vector = self.embed_query(question)
@@ -160,12 +167,19 @@ class RagService:
 
         if strategy == "vector":
             started = time.perf_counter()
-            retrieved = self.vector_index.search(
-                query_vector, settings.retrieval_top_k, document_ids
-            )
+            retrieved = self.vector_index.search(query_vector, keep, document_ids)
             stage_seconds["vector_search"] = time.perf_counter() - started
-            return retrieved, stage_seconds
+        else:
+            ranked = self._fused_ranking(question, query_vector, document_ids, stage_seconds)
+            retrieved = self._lookup(query_vector, ranked[:keep], stage_seconds)
 
+        if reranking:
+            retrieved = self._reranked(question, retrieved, stage_seconds)
+        return retrieved[: settings.retrieval_top_k], stage_seconds
+
+    # The chunk ids of a keyword or hybrid search, best first, with their scores.
+    def _fused_ranking(self, question, query_vector, document_ids, stage_seconds):
+        settings = self.settings
         started = time.perf_counter()
         allowed_chunks = []
         for chunk in self.vector_index.all_chunks():
@@ -173,29 +187,28 @@ class RagService:
                 allowed_chunks.append(chunk)
         keyword_scored = keyword_search(allowed_chunks, question, settings.fusion_candidates)
         stage_seconds["keyword_search"] = time.perf_counter() - started
+        if settings.retrieval_strategy == "bm25":
+            return keyword_scored
 
-        if strategy == "bm25":
-            ranked = keyword_scored
-        else:
-            started = time.perf_counter()
-            vector_found = self.vector_index.search(
-                query_vector, settings.fusion_candidates, document_ids
-            )
-            stage_seconds["vector_search"] = time.perf_counter() - started
-            vector_scored = []
-            for chunk in vector_found:
-                vector_scored.append((chunk.chunk_id, chunk.similarity))
-            if strategy == "hybrid_rrf":
-                vector_ids = [chunk_id for chunk_id, _score in vector_scored]
-                keyword_ids = [chunk_id for chunk_id, _score in keyword_scored]
-                ranked = reciprocal_rank_fusion([vector_ids, keyword_ids], settings.rrf_k)
-            else:
-                ranked = relative_score_fusion(vector_scored, keyword_scored, settings.fusion_alpha)
-
-        # One more lookup gives the chosen chunks their text, metadata and cosine similarity,
-        # then they are put back in the fused order.
         started = time.perf_counter()
-        top_ids = [chunk_id for chunk_id, _score in ranked[: settings.retrieval_top_k]]
+        vector_found = self.vector_index.search(
+            query_vector, settings.fusion_candidates, document_ids
+        )
+        stage_seconds["vector_search"] = time.perf_counter() - started
+        vector_scored = []
+        for chunk in vector_found:
+            vector_scored.append((chunk.chunk_id, chunk.similarity))
+        if settings.retrieval_strategy == "hybrid_rrf":
+            vector_ids = [chunk_id for chunk_id, _score in vector_scored]
+            keyword_ids = [chunk_id for chunk_id, _score in keyword_scored]
+            return reciprocal_rank_fusion([vector_ids, keyword_ids], settings.rrf_k)
+        return relative_score_fusion(vector_scored, keyword_scored, settings.fusion_alpha)
+
+    # One more lookup gives the chosen chunks their text, metadata and cosine similarity,
+    # then they are put back in the given order.
+    def _lookup(self, query_vector, ranked, stage_seconds) -> list[RetrievedChunk]:
+        started = time.perf_counter()
+        top_ids = [chunk_id for chunk_id, _score in ranked]
         found_by_id = {}
         for chunk in self.vector_index.search(query_vector, len(top_ids), chunk_ids=top_ids):
             found_by_id[chunk.chunk_id] = chunk
@@ -204,7 +217,21 @@ class RagService:
             if chunk_id in found_by_id:  # absent only if deleted in between
                 retrieved.append(found_by_id[chunk_id])
         stage_seconds["similarity_lookup"] = time.perf_counter() - started
-        return retrieved, stage_seconds
+        return retrieved
+
+    # Orders the candidates with the reranker. If it fails, the original order is kept and
+    # the stage is recorded as "rerank_skipped", so traces show the degraded answer.
+    def _reranked(self, question, candidates, stage_seconds) -> list[RetrievedChunk]:
+        started = time.perf_counter()
+        texts = [chunk.text for chunk in candidates]
+        try:
+            order = self.rerank(question, texts, self.settings.retrieval_top_k)
+        except RerankError as error:
+            stage_seconds["rerank_skipped"] = time.perf_counter() - started
+            logger.warning("reranking skipped", extra={"fields": {"error": str(error)}})
+            return candidates
+        stage_seconds["rerank"] = time.perf_counter() - started
+        return [candidates[position] for position, _score in order]
 
     # Removes control characters and extra whitespace, then checks the length.
     def _clean_question(self, question: str) -> str:
@@ -238,6 +265,7 @@ def _trace_record(trace_id, question, document_ids, retrieved, answer, stage_sec
         "question_length": len(question),
         "document_filter": document_ids,
         "retrieval_strategy": settings.retrieval_strategy,
+        "reranker": settings.reranker,
         "retrieved": retrieved_entries,
         "answer_found": answer.answer_found,
         "abstain_reason": answer.abstain_reason,
@@ -264,8 +292,16 @@ def build_service(settings: Settings) -> RagService:
         settings.embedding_dimensions,
         settings_chunker_id(settings),
     )
+    rerank = None
+    if settings.reranker == "cohere":
+        rerank = CohereReranker(
+            settings.cohere_api_key.get_secret_value(),
+            settings.rerank_model,
+            settings.rerank_timeout_seconds,
+        ).rerank
     return RagService(
         settings=settings,
+        rerank=rerank,
         embed_documents=provider.embed_documents,
         embed_query=provider.embed_query,
         generate_json=provider.generate_json,

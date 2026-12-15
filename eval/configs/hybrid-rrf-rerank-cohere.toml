@@ -1,0 +1,15 @@
+# Experiment 5: hybrid RRF, then Cohere reranks the top 30 and the best 10 are kept.
+# Needs RAGOPS_COHERE_API_KEY (a trial key: public documents only). One rerank call per item.
+# Compare with hybrid-rrf.toml.
+name = "hybrid-rrf-rerank-cohere"
+description = "Experiment 5: hybrid RRF + Cohere rerank (top 30 to top 10)."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "hybrid_rrf"
+retrieval_top_k = 10
+fusion_candidates = 30
+reranker = "cohere"
+rerank_candidates = 30
