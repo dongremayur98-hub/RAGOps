@@ -2,7 +2,7 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: Phase 1 (basic RAG) in progress.** Phase 0 is done; its Gemini smoke test passed and is in review. Ingestion and answering work end to end: PDF validation, page-wise parsing, cleaning, page-bounded chunking, Gemini embeddings (paced and cost-capped), a Chroma vector index, then semantic search, grounded answers with validated page citations, and abstention when the evidence is weak. The web UI and the measured baseline are next.
+> **Status: Phase 1 (basic RAG) in progress.** Phase 0 is done (tagged `phase-0`). Ingestion and answering work end to end: PDF validation, page-wise parsing, cleaning, page-bounded chunking, Gemini embeddings (paced and cost-capped), a Chroma vector index, then semantic search, grounded answers with validated page citations, and abstention when the evidence is weak. A Streamlit web UI, retrieval metrics and an answer evaluation (citation validity, abstention) are built; the measured baseline is next, once the whole corpus is indexed.
 
 ## What it does
 
@@ -66,8 +66,8 @@ Each phase ends with working software, passing tests and measured results. There
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
-| 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion and M1.4 retrieval and answering built; UI and baseline next) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done, tagged `phase-0` (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
+| 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | In progress (M1.1–M1.3 ingestion, M1.4 retrieval and answering, M1.5 web UI and M1.6 retrieval metrics built; baseline run next) |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus. M2.3: answer judges built, not yet validated against human labels) |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | — |

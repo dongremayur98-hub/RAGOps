@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0 is done and tagged `phase-0` (M0.2 chose `generate_content`, ADR-0004; the owner reviewed all 22 golden questions on 2026-12-15). Phase 1 started early, by the owner's choice. M1.1–M1.3 (ingestion), M1.4 (retrieval, grounded answers with validated citations, abstention, logs and traces) and M1.5 (the Streamlit UI, localhost only) are on `main`. M1.6 (retrieval and answer evaluation scripts) is in draft PR #10 and waits for the baseline run. 5 of the 16 corpus PDFs are ingested and 2 failed; the rest wait for the free-tier daily embedding quota to reset. The abstention threshold (0.55) is provisional until it is calibrated on golden_v0. Phase 2 also started early, by the owner's choice: M2.1 (dev/test splits in `golden_v1.jsonl`, candidate drafting, the review page; ADR-0011 chose TOML for evaluation configs) is on `main` (#14); the real draft run waits for the whole corpus to be indexed. M2.3 (answer judges on `judge_model`: faithfulness and citation accuracy in one call with the sources, correctness and relevance in a second call without them, plus a deterministic number check; own daily cap `max_judge_calls_per_day`) is built and tested offline, in PR #15; no judge metric is trusted until M2.4 compares it with 40 human labels.
+**Status:** Phase 0 is done and tagged `phase-0` (M0.1–M0.4; M0.2 chose `generate_content`, ADR-0004; the owner reviewed all 22 golden questions on 2026-12-15 and reworded hr-007). Phase 1 started early, by the owner's choice. M1.1 (PDF validation, parsing, cleaning), M1.2 (chunking, document registry, file store), M1.3 (Gemini embedder with pacing and a cost cap, usage ledger, Chroma index, ingestion pipeline), M1.4 (retrieval, grounded answers with validated citations, abstention, ask/list/delete, JSON logs and traces) and M1.5 (Streamlit UI: upload, list, delete, chat with plain-text cited answers and a retrieved-context inspector) are on `main`; M1.4 and M1.5 arrived through #11 after #8 and #9 landed on stacked branches. M1.6 (retrieval metrics and `eval_retrieval.py`, plus `eval_answers.py` for citation validity, abstention and threshold calibration) is built and tested offline in draft PR #10; its runs and `docs/baselines.md` wait for the whole corpus to be indexed. 5 of the 16 corpus PDFs are ingested (every chunk's page checked in range) and 2 failed (about 990 chunks remain, roughly one day's free quota); re-run `ingest_folder.py` per department after the quota resets, then run `eval_retrieval.py` (about 18 query embeddings) and `eval_answers.py` (22 query embeddings, at most 22 LLM calls). The abstention threshold (0.55) is provisional until it is calibrated on golden_v0. Phase 2 also started early, by the owner's choice: M2.1 (dev/test splits in `golden_v1.jsonl`, candidate drafting, the review page; ADR-0011 chose TOML for evaluation configs) is on `main` (#14); the real draft run waits for the whole corpus to be indexed. M2.3 (answer judges on `judge_model`: faithfulness and citation accuracy in one call with the sources, correctness and relevance in a second call without them, plus a deterministic number check; own daily cap `max_judge_calls_per_day`) is on `main` (#15); no judge metric is trusted until M2.4 compares it with 40 human labels.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -38,7 +38,7 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - **superpowers:** skills for TDD, debugging and planning.
 
   Plugins live in Claude Code's plugin folder, not in `.venv`. If a skill's process conflicts with this file, this file wins.
-- **Free-tier Gemini quota:** `gemini-embedding-2` allows 1,000 embedded texts per day (every chunk or query counts, not every request), resetting at midnight Pacific time. Plan real-data steps around it: a full corpus ingest (~1,661 chunks) takes two days, and every evaluation run spends one per question. `DailyQuotaExceededError` means "wait for the reset, or enable billing".
+- **Free-tier Gemini quota:** `gemini-embedding-2` allows 1,000 embedded texts per day (every chunk or query counts, not every request), resetting at midnight Pacific time. Plan real-data steps around it: a full corpus ingest (~1,661 chunks) takes two days, and every evaluation run spends one per question. `DailyQuotaExceededError` means "wait for the reset, or enable billing". Single-text question embeddings can still succeed after ingestion is refused (a few texts of the day's 1,000 remain, but not a whole batch), so a working `ask` doesn't mean the ingest quota is back.
 - Postgres 17 + pgvector run natively via Homebrew (from P4). No Redis unless there are 2 or more API replicas.
 - Pin GitHub Actions to full commit SHAs with the version in a comment. `astral-sh/setup-uv` publishes no floating major tags.
 
@@ -55,19 +55,15 @@ uv run python scripts/check_gemini.py             # needs the key; ~5 tiny calls
 uv run python scripts/ingest_folder.py ~/RAGOps-corpus/<dept>  # needs the key; public PDFs only
 uv run python scripts/ask.py "<question>"   # needs the key; one query embedding + at most one LLM call
 uv run streamlit run app/streamlit_app.py   # the web UI on localhost:8501; needs the key to ingest or ask
+uv run python scripts/eval_retrieval.py --dataset eval/datasets/golden_v0.jsonl  # needs the key; one query embedding per answerable item
+uv run python scripts/eval_answers.py --dataset eval/datasets/golden_v0.jsonl    # needs the key; per item one query embedding + at most one LLM call
 uv run python scripts/draft_candidates.py   # needs the key and the whole corpus indexed; one generation call per sampled chunk
 uv run streamlit run app/review_app.py      # approve, edit or reject drafted golden items; no API calls
 ```
 
 The corpus PDFs live in `~/RAGOps-corpus/{hr,legal,finance}/`, outside git. Run Python that reads them with `uv run python -I`. Golden evidence is file + page + exact quote, never a chunk id, so the set survives chunking changes. `golden_v0.jsonl` is frozen for the Phase 1 baseline; `golden_v1.jsonl` holds every v0 item plus new ones, each with a split that never changes once set. Tune on `dev`; use `test` only for end-of-phase decisions. Drafted candidates (`eval/datasets/candidates/`) hold whole chunk texts and stay out of git. Unanswerable items are written by hand, after a whole-corpus search. Before a golden item depends on a fact being absent (an unanswerable question), search the whole corpus for it.
 
-Ingestion state lives in `data/` (ignored by git): `registry.sqlite3`, `usage.sqlite3` (calls, tokens and estimated cost per UTC day), `files/` and `chroma/`. Re-running `ingest_folder.py` skips documents that are already ready, with no API calls.
-
-Planned, arriving with P1:
-
-```
-uv run python scripts/eval_retrieval.py --dataset eval/datasets/golden_v0.jsonl
-```
+Ingestion state lives in `data/` (ignored by git): `registry.sqlite3`, `usage.sqlite3` (calls, tokens and estimated cost per UTC day), `files/` and `chroma/`. Re-running `ingest_folder.py` skips documents that are already ready, with no API calls. Evaluation runs go to `eval/runs/<run id>/`: `summary.json` is committed, `items.jsonl` is ignored. A summary lists the indexed documents; compare runs only when those match.
 
 ## Architecture rules
 
