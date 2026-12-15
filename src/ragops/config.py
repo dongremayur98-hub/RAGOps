@@ -75,6 +75,15 @@ class Settings(BaseSettings):
     rrf_k: int = Field(default=60, gt=0)  # RRF score = sum of 1 / (rrf_k + rank)
     # hybrid_relative: the vector score's weight; the BM25 score gets 1 - fusion_alpha.
     fusion_alpha: float = Field(default=0.5, ge=0, le=1)
+    # Reranking (M3.3): "none", or "cohere" (Cohere's rerank API; sends chunk text to Cohere,
+    # so public documents only on a trial key). The reranker orders rerank_candidates chunks
+    # and the best retrieval_top_k are kept. It stays "none" until an evaluation run shows
+    # it helps.
+    reranker: Literal["none", "cohere"] = "none"
+    rerank_model: str = Field(default="rerank-v4.0-fast", min_length=1)
+    rerank_candidates: int = Field(default=30, gt=0)
+    rerank_timeout_seconds: float = Field(default=10.0, gt=0)
+    cohere_api_key: SecretStr | None = None
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
@@ -129,6 +138,19 @@ class Settings(BaseSettings):
                 f"fusion_candidates ({self.fusion_candidates}) must be at least "
                 f"retrieval_top_k ({self.retrieval_top_k})"
             )
+        return self
+
+    # The reranker orders candidates and keeps the best retrieval_top_k, so it needs at least
+    # that many, and Cohere needs a key.
+    @model_validator(mode="after")
+    def check_reranker_settings(self):
+        if self.rerank_candidates < self.retrieval_top_k:
+            raise ValueError(
+                f"rerank_candidates ({self.rerank_candidates}) must be at least "
+                f"retrieval_top_k ({self.retrieval_top_k})"
+            )
+        if self.reranker == "cohere" and self.cohere_api_key is None:
+            raise ValueError("reranker 'cohere' needs RAGOPS_COHERE_API_KEY")
         return self
 
     # Every configured model needs a price; a missing one would be costed at $0 and

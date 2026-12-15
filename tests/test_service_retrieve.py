@@ -76,3 +76,53 @@ def test_ask_with_bm25_answers_and_traces_the_strategy(fake_service, make_pdf, t
     record = json.loads(trace_path.read_text().splitlines()[0])
     assert record["retrieval_strategy"] == "bm25"
     assert "keyword_search" in record["stage_seconds"]
+
+
+class FakeReranker:
+    """Orders candidates by a fixed rule, or fails; records how many it was given."""
+
+    def __init__(self, fail=False):
+        self.fail = fail
+        self.calls = []
+
+    def rerank(self, query, texts, top_n):
+        from ragops.retrieval.rerank import RerankError
+
+        self.calls.append((query, list(texts), top_n))
+        if self.fail:
+            raise RerankError("reranking failed: ConnectError")
+        # Prefers the text that mentions payroll, whatever the question.
+        order = sorted(range(len(texts)), key=lambda i: "Payroll" not in texts[i])
+        return [(position, 1.0 - rank / 10) for rank, position in enumerate(order[:top_n])]
+
+
+@pytest.mark.parametrize("strategy", STRATEGIES)
+def test_the_reranker_orders_the_candidates(fake_service, make_pdf, strategy):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    use_strategy(fake_service, strategy)
+    fake_service.settings = fake_service.settings.model_copy(update={"retrieval_top_k": 1})
+    reranker = FakeReranker()
+    fake_service.rerank = reranker.rerank
+
+    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+
+    assert retrieved[0].text.startswith("Payroll")  # the reranker's choice, not the vector's
+    assert "rerank" in stage_seconds
+    assert reranker.calls[0][2] == 1  # it is asked for retrieval_top_k
+    assert len(reranker.calls[0][1]) == 2  # every candidate (both chunks), not just the top 1
+
+
+# If the reranker fails, the question is still answered from the original order, and the
+# trace shows that reranking was skipped.
+def test_a_failing_reranker_keeps_the_original_order(fake_service, make_pdf, tmp_path):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.rerank = FakeReranker(fail=True).rerank
+
+    answer = fake_service.ask(LEAVE_TEXT)
+
+    assert answer.answer_found is True
+    assert answer.sources[0].page_number == 2  # the vector order
+    trace_path = next((tmp_path / "traces").glob("*.jsonl"))
+    record = json.loads(trace_path.read_text().splitlines()[0])
+    assert "rerank_skipped" in record["stage_seconds"]
+    assert "rerank" not in record["stage_seconds"]

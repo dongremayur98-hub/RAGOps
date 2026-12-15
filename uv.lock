@@ -3162,6 +3162,7 @@ source = { editable = "." }
 dependencies = [
     { name = "chromadb" },
     { name = "google-genai" },
+    { name = "httpx" },
     { name = "llama-index-core" },
     { name = "llama-index-retrievers-bm25" },
     { name = "pydantic-settings" },
@@ -3179,6 +3180,7 @@ dev = [
 requires-dist = [
     { name = "chromadb", specifier = ">=1.5.9" },
     { name = "google-genai", specifier = ">=3.9.0" },
+    { name = "httpx", specifier = ">=0.28" },
     { name = "llama-index-core", specifier = ">=0.14.26" },
     { name = "llama-index-retrievers-bm25", specifier = ">=0.9.0" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },

@@ -204,3 +204,18 @@ def test_env_example_documents_every_setting():
         expected_names.add("RAGOPS_" + field_name.upper())
 
     assert documented_names == expected_names
+
+
+def test_reranker_rules():
+    from pydantic import ValidationError
+
+    from ragops.config import Settings
+
+    with pytest.raises(ValidationError, match="RAGOPS_COHERE_API_KEY"):
+        Settings(_env_file=None, gemini_api_key="k", reranker="cohere")
+    with pytest.raises(ValidationError, match="rerank_candidates"):
+        Settings(_env_file=None, gemini_api_key="k", rerank_candidates=3, retrieval_top_k=6)
+    settings = Settings(
+        _env_file=None, gemini_api_key="k", reranker="cohere", cohere_api_key="cohere-secret-123"
+    )
+    assert "cohere-secret-123" not in repr(settings)  # the Cohere key is a secret too

@@ -40,6 +40,10 @@ def describe_run(service: RagService, settings: Settings, dataset: Path, kind: s
         "fusion_candidates": settings.fusion_candidates,
         "rrf_k": settings.rrf_k,
         "fusion_alpha": settings.fusion_alpha,
+        "chunker": settings.chunker,
+        "reranker": settings.reranker,
+        "rerank_model": settings.rerank_model if settings.reranker != "none" else None,
+        "rerank_candidates": settings.rerank_candidates if settings.reranker != "none" else None,
     }
 
 
