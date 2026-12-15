@@ -96,6 +96,16 @@ Every setting is documented in [.env.example](.env.example). An invalid or missp
 
 > While RAGOps runs on Gemini's free tier, upload **public documents only**: Google may use free-tier inputs to improve its products.
 
+### Using the app
+
+```bash
+uv run streamlit run app/streamlit_app.py   # opens http://localhost:8501
+```
+
+In the sidebar, upload a PDF and press **Ingest**. The document list shows each file's status, page and chunk counts, and a **Delete** button. Ask questions in the chat box. Each answer shows its sentences with source marks such as `[S1]`, the cited file and page, a **Retrieved context** panel with the passages and their similarity scores, and a trace id for the logs. When the documents don't cover the question, the app says "I don't know" instead of guessing. Each question is answered on its own: earlier questions are shown but not used.
+
+The same use cases work from the command line: `scripts/ingest_folder.py` and `scripts/ask.py`.
+
 ### Evaluation corpus and golden set
 
 The test corpus is 16 public-domain U.S. government PDFs (HR, Legal and Finance). The PDFs are not stored in git. [eval/corpus_manifest.csv](eval/corpus_manifest.csv) lists each file's source URL, license, page count and SHA-256 hash, so anyone can rebuild the same corpus:
