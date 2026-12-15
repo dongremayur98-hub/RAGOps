@@ -7,7 +7,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0001](0001-llamaindex-as-component-library.md) | LlamaIndex as a component library, not a framework | Accepted |
 | [0002](0002-langgraph-only-in-phase-7.md) | LangGraph only in Phase 7, for routed complex questions | Accepted |
 | [0003](0003-vector-store-chroma-then-pgvector.md) | Chroma for Phases 1–3, then PostgreSQL + pgvector | Accepted |
-| [0004](0004-gemini-as-llm-provider.md) | Gemini through google-genai 3.x | Accepted (API surface pending M0.2) |
+| [0004](0004-gemini-as-llm-provider.md) | Gemini through google-genai 3.x | Accepted (API surface: `generate_content`) |
 | [0005](0005-embedding-model-gemini-embedding-2.md) | `gemini-embedding-2` at 768 dimensions | Accepted |
 | [0006](0006-pdf-parser-pymupdf.md) | PyMuPDF as the PDF parser | Accepted |
 | [0007](0007-streamlit-ui.md) | Streamlit as the UI through Phase 7 | Accepted |

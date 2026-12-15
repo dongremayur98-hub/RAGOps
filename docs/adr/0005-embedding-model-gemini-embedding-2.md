@@ -27,7 +27,7 @@ Use `gemini-embedding-2` at **768 dimensions**, with the prefixes above. Every t
 - **Easier:** long chunks fit in one embedding; multimodal embeddings are available for Phase 6; normalized vectors make L2 and cosine rankings identical; 768 dimensions keep storage small.
 - **Harder:**
   - Prefix conventions must be applied consistently, because there is no `task_type`.
-  - **The list-aggregation risk:** the plan's documentation check found that a plain list of strings can come back as **one combined vector**, while the SDK README shows plain lists. M0.2's smoke test measures both forms. Until then, one `Content` per text plus a count assertion is mandatory.
+  - **The list-aggregation trap (confirmed by M0.2 on 2026-12-15):** a plain list of 3 strings came back as **1 combined vector**. One `types.Content` per text returned 3 vectors of 768 dimensions, each with norm 1.0000. So one `Content` per text plus an assertion that vectors == texts is mandatory.
   - The vectors are locked to this vendor's model.
 
 ## Revisit when
