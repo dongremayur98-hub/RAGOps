@@ -4,6 +4,7 @@ A RagService with real storage and fake Gemini parts is put into the session sta
 the page uses instead of building the real service.
 """
 
+import tomllib
 from pathlib import Path
 
 import pytest
@@ -115,3 +116,13 @@ def test_upload_is_ingested_once_on_the_ingest_button(app, fake_service, fake_em
     assert not app.exception
     assert [record.filename for record in fake_service.list_documents()] == ["leave.pdf"]
     assert len(fake_embedder.calls) == 1
+
+
+# The page spends the owner's Gemini quota and accepts uploads, so it must not be reachable
+# from other machines on the network (Streamlit's default is every interface).
+def test_server_listens_on_localhost_only():
+    config_path = Path(__file__).parent.parent / ".streamlit" / "config.toml"
+
+    config = tomllib.loads(config_path.read_text())
+
+    assert config["server"]["address"] == "localhost"

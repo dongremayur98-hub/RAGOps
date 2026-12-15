@@ -102,6 +102,8 @@ Every setting is documented in [.env.example](.env.example). An invalid or missp
 uv run streamlit run app/streamlit_app.py   # opens http://localhost:8501
 ```
 
+The page is reachable from this computer only: it spends your Gemini quota and has no login yet.
+
 In the sidebar, upload a PDF and press **Ingest**. The document list shows each file's status, page and chunk counts, and a **Delete** button. Ask questions in the chat box. Each answer shows its sentences with source marks such as `[S1]`, the cited file and page, a **Retrieved context** panel with the passages and their similarity scores, and a trace id for the logs. When the documents don't cover the question, the app says "I don't know" instead of guessing. Each question is answered on its own: earlier questions are shown but not used.
 
 The same use cases work from the command line: `scripts/ingest_folder.py` and `scripts/ask.py`.

@@ -51,11 +51,18 @@ def context_heading(position: int, chunk: RetrievedChunk) -> str:
     )
 
 
-# A document in the list: name, status, pages, and chunks or the failure reason.
+# The most of a failure reason the document list shows; a raw API error can be ~1,000 chars.
+MAX_ERROR_CHARS = 100
+
+
+# A document in the list: name, status, pages, and chunks or the start of the failure reason.
 def document_line(record: DocumentRecord) -> str:
     parts = [record.filename, record.status, f"{record.page_count} pages"]
     if record.status == "failed" and record.error_message:
-        parts.append(record.error_message)
+        reason = record.error_message
+        if len(reason) > MAX_ERROR_CHARS:
+            reason = reason[:MAX_ERROR_CHARS].rstrip() + "…"
+        parts.append(reason)
     elif record.chunk_count is not None:
         parts.append(f"{record.chunk_count} chunks")
     return " · ".join(parts)

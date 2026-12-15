@@ -1,6 +1,7 @@
 # Streamlit settings for the RAGOps page (app/streamlit_app.py).
 
 [server]
+address = "localhost"  # this machine only: the page spends your Gemini quota and takes uploads
 maxUploadSize = 25  # MB; matches the default RAGOPS_MAX_UPLOAD_MB
 
 [browser]
