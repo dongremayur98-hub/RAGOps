@@ -255,7 +255,7 @@ Key points. Migration `0001` (M4.1) creates `tenants`, `documents`, `document_ve
 
 ## 7. Security model
 
-The full threat model is written in Phase 5 (`docs/threat-model.md`). The principles hold from Phase 1:
+The threat model is [docs/threat-model.md](threat-model.md) (M5.1): assets, attackers, trust boundaries, and every STRIDE threat with its mitigation, milestone and test. The principles hold from Phase 1:
 
 - **Containment over filtering.** Prompt filters cannot fully stop prompt injection, so RAGOps limits what an injection can do: basic RAG has no tools or side effects, and access is decided before retrieval.
 - **Authorization before retrieval** (Phase 5). Every retrieval function requires an `AccessContext`. It becomes a SQL pre-filter on readable document versions, with **Row-Level Security** underneath (`FORCE ROW LEVEL SECURITY`, policy on `tenant_id`). The app's database role owns no tables and has no `BYPASSRLS`; migrations run as a separate owner role.
@@ -263,7 +263,7 @@ The full threat model is written in Phase 5 (`docs/threat-model.md`). The princi
 - **Untrusted text.** Retrieved text is wrapped in numbered `<source>` blocks marked as data. Answers are rendered as plain text, which blocks exfiltration through markdown images and links.
 - **Secrets.** Keys are `SecretStr` (built), `.env` is ignored by git (built), and keys and document text are never logged.
 - **Free-tier data rule.** On Gemini's free tier Google uses the content sent, so only public documents are uploaded until billing is enabled.
-- **Proof, not assumption.** From Phase 5, a canary suite (documents with unique secret strings in other tenants) checks every path for leaks: vector, keyword, fusion, rerank, citations, history, cache, logs and traces.
+- **Proof, not assumption.** A canary suite (`tests/security/`, M5.1) plants unique strings in documents and questions and checks every path for leaks: logs, traces and error bodies (built), then vector, keyword, fusion, rerank, citations, history and cache across tenants and departments (M5.3), and reads after a delete (M5.4).
 
 ## 8. Reliability and observability
 

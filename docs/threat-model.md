@@ -1,0 +1,122 @@
+# RAGOps threat model
+
+Written in M5.1, before the authentication and access-control code, so that code is built to
+meet it. Each threat names the mitigation that answers it, the milestone that builds that
+mitigation, and the test that proves it. Update this file whenever a component, a trust
+boundary or a mitigation changes.
+
+Method: STRIDE (Spoofing, Tampering, Repudiation, Information disclosure, Denial of service,
+Elevation of privilege) over each component and boundary.
+
+## 1. What we protect
+
+| Asset | Where it lives | Why it matters |
+|---|---|---|
+| Document text | Stored originals (`data/files/`), chunks (Chroma or the PostgreSQL `chunks` table), answers that quote it (`messages`) | The tenant's confidential content. Leaking one tenant's text to another is the worst failure. |
+| Vectors | Chroma, `chunks.embedding`, `embedding_cache.sqlite3` | Embeddings can be partly inverted back into text, so they are treated like the text. |
+| Questions and answers | `messages`, the browser | May hold personal data. |
+| Who may read what | `users`, `groups`, `user_groups`, `document_acl` (M5.2–M5.3) | Tampering with these widens access. |
+| Secrets | `.env`: Gemini and Cohere keys, the JWT signing secret, database passwords | Spend the owner's money, forge logins, or read the database. |
+| The audit trail | `audit_events` (M5.4) | Proves who did what. It is useless if it can be edited. |
+| The budget | Gemini quota and paid spend | Cost runaway is a denial of service against the owner. |
+
+## 2. Who might attack
+
+- **Anonymous network user.** Reaches nothing today: the API and the page listen on 127.0.0.1 only. In production (P8) they reach the API through TLS.
+- **Authenticated user of another tenant.** Wants tenant A's documents.
+- **Authenticated user of the same tenant without access.** A viewer in HR wants Legal's documents, or another user's conversations.
+- **Malicious document author.** Uploads a document whose text tries to instruct the model (indirect prompt injection), or a file built to crash or exhaust the parser.
+- **Malicious question.** Prompt injection, very long input, or a flood of requests.
+- **Third parties.** Google (Gemini) and Cohere see the text sent to them. On the free tier, Google may use it.
+- **Operator mistakes.** A missing filter in new code, a secret in git, an over-privileged database role.
+
+## 3. Components and trust boundaries
+
+```
+browser ──(1)── Streamlit page ──(2)── FastAPI ──(3)── PostgreSQL / SQLite + Chroma
+                                          │  └──(4)── data/files (originals)
+                                          ├──(5)── Gemini, Cohere (third parties)
+                                  worker ─┘ (same boundaries as the API)
+```
+
+1. **Browser → page.** Untrusted input: uploads and questions. Model output goes back as plain text only.
+2. **Page → API.** The page holds no secrets. From M5.2 it holds the user's bearer token, and the API checks every request.
+3. **API → database.** Every query is filtered by the caller's tenant and readable documents (M5.3). On PostgreSQL, Row-Level Security filters by tenant underneath that, and the app's role cannot bypass it.
+4. **API/worker → file store.** Paths come only from UUIDs and a validated extension, never from user filenames.
+5. **API/worker → third parties.** They receive chunk text, questions and answers. Free tier: public documents only.
+
+## 4. Threats and mitigations
+
+Status: **built** (on `main` or in an open PR), or the milestone that builds it.
+
+### Spoofing
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| S1 | Someone calls the API as another user | Bearer JWT on every route except `/health`, `/ready` and login. Roles and groups are looked up on the server, never read from the token | M5.2 | 401 on every route without a valid token (the test lists the app's routes, so a new route can't skip it) |
+| S2 | Forged or altered token | HS256 pinned (no `none`, no algorithm from the header); signature, expiry and issued-at checked; the secret is at least 32 bytes and comes from settings, never git | M5.2 | Token tests: expired, tampered, wrong algorithm, wrong secret |
+| S3 | Password guessing | Argon2 hashes (pwdlib); a dummy hash is checked for unknown users so timing doesn't reveal which emails exist; per-user and per-tenant rate limits | M5.2, M5.4 | Login tests; rate-limit tests |
+| S4 | A disabled user keeps a valid token | The user row is read on every request; an inactive user is refused | M5.2 | Test: deactivate, then call |
+
+### Tampering
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| T1 | A user changes another tenant's or another user's data | Every write checks the tenant and the document permission (write or admin) in SQL; Row-Level Security on PostgreSQL | M5.3 | 403/404 tests per write route; Row-Level Security tests in CI |
+| T2 | Path traversal through a filename | The user's filename is stored as data only; files live under `<version uuid>/original.<validated extension>` | built (M1.2, M4.5) | `test_file_store.py` |
+| T3 | Malicious files (zip bombs, broken PDFs, huge uploads) | Magic bytes, size, page and section limits; DOCX expansion limit; uploads streamed with a size cap; parsing runs in the worker | built (M1.1, M4.4, M4.5) | `test_validation.py`, `test_api.py` |
+| T4 | Editing or deleting audit events | Insert-only: the app's PostgreSQL role has INSERT and SELECT only, and triggers refuse UPDATE and DELETE on both databases | M5.4 | Audit tests |
+
+### Repudiation
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| R1 | A user denies uploading, deleting, sharing or asking | An audit event for every write, admin action, login and query: actor, tenant, action, resource ids, outcome, request id. Never text | M5.4 | Test that every write route records an event; canary check that events hold no text |
+
+### Information disclosure
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| I1 | Retrieval returns another tenant's or an unreadable document's chunks | `AccessContext` is a required argument of every retrieval function. Pre-filter: readable document ids in the SQL or Chroma `where`. Underneath: Row-Level Security (PostgreSQL). After: a post-filter assertion that drops and reports any chunk outside the readable set | M5.3 | Canary suite on vector, keyword, hybrid, rerank and context expansion |
+| I2 | Leaks through citations, conversation history or listings | Citations come only from retrieved chunks; conversations are read by owner and tenant; document lists and reads are filtered by the readable set | built (citations, M1.4; conversations per user, M4.4); M5.3 | Canary suite on citations, conversations, `/documents`, `/jobs` |
+| I3 | Document or question text in logs and traces | Logs carry ids, hashes, scores and timings; traces store a SHA-256 of the question, not its text. From M5.4, questions are masked with `redact_pii` wherever text must be kept | built; M5.4 | `tests/security/test_leaks_logs_and_traces.py` |
+| I4 | Details in error responses | One error shape; user-facing messages only for expected errors; a 500 says "something went wrong" plus the request id | built (M4.4) | `test_api.py::test_unexpected_errors_reveal_nothing`, canary error test |
+| I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows; from M5.4 it also redacts stored answers that cited it and records an audit event | built (M4.3); M5.4 | Canary deletion test |
+| I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4); M5.3; red-team suite M5.5 | `test_streamlit_app.py` (literal markdown); red-team tests |
+| I7 | Third parties see confidential text | Free tier means public documents only (banner in the UI); billing before private documents. Cohere reranking is off by default | built (policy) | Checklist before the first private document |
+| I8 | Secrets leak | `SecretStr` settings, `.env` ignored by git, never logged, not in evaluation snapshots | built (M0.3, M2.5) | `test_config.py`, `test_runner.py` |
+
+### Denial of service
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| D1 | Spending the Gemini budget | Daily call, text and cost caps that fail loudly; per-user and per-tenant rate limits on chat and upload | built (caps, M1.3); M5.4 | Cap tests; rate-limit tests |
+| D2 | Huge inputs | Question length limit (2,000 characters), upload size cap, document filter of at most 100 ids | built | `test_service.py`, `test_api.py` |
+| D3 | Ingestion that never ends | Job leases, at most `job_max_attempts` attempts, doubling waits | built (M4.3) | `test_jobs.py` |
+
+### Elevation of privilege
+
+| # | Threat | Mitigation | Status | Test |
+|---|---|---|---|---|
+| E1 | A viewer uploads, deletes or shares; an editor manages users | Roles: viewer (read and ask), editor (+ upload, and change documents they may write), admin (+ users, groups, sharing, every document of the tenant). Checked on the server per route | M5.2, M5.3 | 403 tests for each role on each route |
+| E2 | New code forgets the filter | The required `AccessContext` argument (Python fails without it) plus Row-Level Security in the database | M5.3 | Row-Level Security tests: the app role with no tenant set sees 0 rows |
+| E3 | The app's database role bypasses Row-Level Security | The app connects as a role that owns no table, has no `BYPASSRLS`, and is not a superuser; migrations run as the owner. `FORCE ROW LEVEL SECURITY` also binds the owner | M5.3 | CI test that runs queries as the app role |
+
+## 5. Known limits (accepted for now)
+
+- **Local mode** (SQLite and Chroma) has no Row-Level Security. Isolation there rests on the SQL pre-filter and the post-filter assertion. PostgreSQL is the multi-tenant deployment.
+- **Deleted bytes.** SQLite, Chroma and PostgreSQL can keep deleted text in free pages or the write-ahead log until a VACUUM or checkpoint, and backups keep it until they expire. Purge removes everything the application can read.
+- **The embedding cache** keeps vectors of deleted texts (keyed by a hash of the text). Vectors are partly invertible; the cache is local to the server and holds no text.
+- **Prompt injection** can't be fully prevented by filters. Containment (authorization before retrieval, no tools, plain-text output) limits what it can do. The heuristic detector only logs.
+- **One replica.** Rate limits are kept in memory per process. Two or more API replicas need a shared store (blueprint: Redis only then).
+- **No TLS locally.** Production (P8) terminates TLS in front of the API.
+
+## 6. The security test harness
+
+`tests/security/` holds the leak tests. Each test plants **canaries**: unique strings such as `CANARY-tenant-b-3f2a91c4d7e0` inside documents and questions. It then checks that a canary never shows up where it must not:
+
+- in logs and traces (M5.1)
+- in any response to a user of another tenant, department or user (M5.3): search results, answers, citations, sources, document lists, jobs and conversations
+- anywhere a user can read, once its document is deleted (M5.4)
+
+Row-Level Security is tested with raw SQL against PostgreSQL in CI (marker `postgres`).
