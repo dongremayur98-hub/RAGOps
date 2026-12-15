@@ -1,0 +1,16 @@
+# Chunking: 256-token sentence chunks, 32 overlap.
+# Build its collection first (costs embeddings; check with --dry-run):
+#   uv run python scripts/reindex.py --config eval/configs/chunk-256-32.toml
+# Compare with baseline-vector.toml (vector search on sentence-512-64).
+name = "chunk-256-32"
+description = "Chunking: 256-token sentence chunks, 32 overlap."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+chunker = "sentence"
+chunk_size_tokens = 256
+chunk_overlap_tokens = 32

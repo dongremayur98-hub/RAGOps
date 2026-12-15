@@ -16,9 +16,14 @@ from pathlib import Path
 from ragops.config import Settings
 from ragops.ingestion.chunking import chunk_pages, chunker_id
 from ragops.ingestion.cleaning import clean_text
-from ragops.ingestion.pdf_parser import PARSER_VERSION, parse_pdf
+from ragops.ingestion.pdf_parser import (
+    MARKDOWN_PARSER_VERSION,
+    PARSER_VERSION,
+    parse_pdf,
+    parse_pdf_markdown,
+)
 from ragops.ingestion.validation import validate_pdf
-from ragops.models import Chunk, IngestionResult, PageText
+from ragops.models import Chunk, IngestionResult, PageText, ParsedPdf
 from ragops.storage.document_registry import DocumentRegistry
 from ragops.storage.file_store import FileStore
 from ragops.storage.vector_index import VectorIndex
@@ -92,20 +97,12 @@ def _run_stages(
     started = time.perf_counter()
     registry.update_status(document_id, "parsing")
     stored_path = file_store.save(document_id, path)
-    parsed = parse_pdf(stored_path)
-    cleaned_pages = []
-    empty_pages = 0
-    for page in parsed.pages:
-        cleaned_page = replace(page, text=clean_text(page.text))
-        cleaned_pages.append(cleaned_page)
-        if not cleaned_page.text:
-            empty_pages += 1
-    title = parsed.title or Path(filename).stem
+    title, cleaned_pages, empty_pages = read_clean_pages(stored_path, filename, settings)
     stage_seconds["parsing"] = time.perf_counter() - started
 
     started = time.perf_counter()
     registry.update_status(document_id, "chunking")
-    chunks = _chunk(document_id, filename, title, cleaned_pages, settings)
+    chunks = make_chunks(document_id, filename, title, cleaned_pages, settings)
     stage_seconds["chunking"] = time.perf_counter() - started
 
     started = time.perf_counter()
@@ -128,8 +125,8 @@ def _run_stages(
         document_id,
         title=title,
         chunk_count=len(chunks),
-        parser_version=PARSER_VERSION,
-        chunker_id=chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens),
+        parser_version=parser_version(settings),
+        chunker_id=settings_chunker_id(settings),
         embedding_model=settings.embedding_model,
         embedding_dim=settings.embedding_dimensions,
         collection_name=vector_index.collection_name,
@@ -137,8 +134,40 @@ def _run_stages(
     return empty_pages, stage_seconds
 
 
+# The parser the configured chunker needs: Markdown pages for "markdown", plain text otherwise.
+def parser_version(settings: Settings) -> str:
+    return MARKDOWN_PARSER_VERSION if settings.chunker == "markdown" else PARSER_VERSION
+
+
+# The chunker id of the configured chunking setup, for example "sentence-512-64".
+def settings_chunker_id(settings: Settings) -> str:
+    return chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
+
+
+# Reads a stored PDF with the parser the configured chunker needs and cleans every page.
+# Returns the title (the PDF's, else the file name without extension), the cleaned pages and
+# how many of them are empty. scripts/reindex.py uses it too.
+def read_clean_pages(
+    stored_path: Path, filename: str, settings: Settings
+) -> tuple[str, list[PageText], int]:
+    parsed: ParsedPdf
+    if settings.chunker == "markdown":
+        parsed = parse_pdf_markdown(stored_path)
+    else:
+        parsed = parse_pdf(stored_path)
+    cleaned_pages = []
+    empty_pages = 0
+    for page in parsed.pages:
+        cleaned_page = replace(page, text=clean_text(page.text))
+        cleaned_pages.append(cleaned_page)
+        if not cleaned_page.text:
+            empty_pages += 1
+    title = parsed.title or Path(filename).stem
+    return title, cleaned_pages, empty_pages
+
+
 # Splits the cleaned pages into chunks; a document with no text at all is an error.
-def _chunk(
+def make_chunks(
     document_id: str, filename: str, title: str, pages: list[PageText], settings: Settings
 ) -> list[Chunk]:
     chunks = chunk_pages(
@@ -148,6 +177,7 @@ def _chunk(
         pages,
         settings.chunk_size_tokens,
         settings.chunk_overlap_tokens,
+        settings.chunker,
     )
     if not chunks:
         raise IngestionError("no extractable text (scanned PDF?)")

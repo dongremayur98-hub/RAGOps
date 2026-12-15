@@ -18,8 +18,7 @@ from pathlib import Path
 
 from ragops.config import Settings
 from ragops.generation.answer import answer_question
-from ragops.ingestion.chunking import chunker_id
-from ragops.ingestion.pipeline import ingest_file
+from ragops.ingestion.pipeline import ingest_file, settings_chunker_id
 from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, RetrievedChunk
 from ragops.providers.gemini import GeminiProvider, build_client
@@ -263,7 +262,7 @@ def build_service(settings: Settings) -> RagService:
     name = collection_name(
         settings.embedding_model,
         settings.embedding_dimensions,
-        chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens),
+        settings_chunker_id(settings),
     )
     return RagService(
         settings=settings,
