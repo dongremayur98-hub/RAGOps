@@ -2,12 +2,13 @@
 
 import os
 import re
+from datetime import date
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from ragops.config import Settings
+from ragops.config import ModelPrice, Settings
 
 FAKE_API_KEY = "test-key-not-real"
 ENV_EXAMPLE_PATH = Path(__file__).parent.parent / ".env.example"
@@ -40,6 +41,48 @@ def test_defaults_match_the_plan():
     assert settings.chunk_overlap_tokens == 64
     assert settings.max_question_chars == 2000
     assert settings.data_dir == Path("data")
+
+
+# Default prices are the paid-tier prices verified on the official pricing page.
+def test_default_prices_cover_every_default_model():
+    settings = make_settings()
+
+    lite_price = settings.model_prices["gemini-3.5-flash-lite"]
+    assert lite_price.input_usd_per_million_tokens == 0.30
+    assert lite_price.output_usd_per_million_tokens == 2.50
+    assert settings.model_prices["gemini-embedding-2"].input_usd_per_million_tokens == 0.20
+    assert settings.prices_checked_on == date(2026, 12, 15)
+
+
+# A model without a price would be costed at $0, which would silently disable the budget cap.
+def test_model_without_a_price_fails():
+    with pytest.raises(ValidationError):
+        make_settings(generation_model="gemini-new-model-without-price")
+
+
+# Prices for a newly chosen model can be supplied as JSON in the environment.
+def test_prices_for_a_new_model_can_come_from_the_environment(monkeypatch):
+    monkeypatch.setenv("RAGOPS_GEMINI_API_KEY", FAKE_API_KEY)
+    monkeypatch.setenv("RAGOPS_EMBEDDING_MODEL", "gemini-embedding-9")
+    monkeypatch.setenv(
+        "RAGOPS_MODEL_PRICES",
+        '{"gemini-3.5-flash-lite": {"input_usd_per_million_tokens": 0.3,'
+        ' "output_usd_per_million_tokens": 2.5},'
+        ' "gemini-3.8-flash": {"input_usd_per_million_tokens": 1.5,'
+        ' "output_usd_per_million_tokens": 7.5},'
+        ' "gemini-embedding-9": {"input_usd_per_million_tokens": 0.1,'
+        ' "output_usd_per_million_tokens": 0}}',
+    )
+
+    settings = Settings(_env_file=None)
+
+    assert settings.model_prices["gemini-embedding-9"].input_usd_per_million_tokens == 0.1
+
+
+# A negative price makes no sense and would make cost estimates go down with usage.
+def test_negative_price_fails():
+    with pytest.raises(ValidationError):
+        ModelPrice(input_usd_per_million_tokens=-1, output_usd_per_million_tokens=0)
 
 
 # Printing or serializing settings must never reveal the API key, because settings end up in logs.
