@@ -106,13 +106,20 @@ class VectorIndex:
         return chunks
 
     # Returns the top_k chunks most similar to the query vector, most similar first.
-    # document_ids, when given, limits the search to those documents.
+    # document_ids, when given, limits the search to those documents; chunk_ids to those
+    # chunks (hybrid search uses it to get the similarity of chunks BM25 found).
     def search(
-        self, query_vector: list[float], top_k: int, document_ids: list[str] | None = None
+        self,
+        query_vector: list[float],
+        top_k: int,
+        document_ids: list[str] | None = None,
+        chunk_ids: list[str] | None = None,
     ) -> list[RetrievedChunk]:
         chunk_total = self.collection.count()
         if chunk_total == 0:
             return []  # Chroma refuses to search an empty collection
+        if chunk_ids is not None and not chunk_ids:
+            return []  # no chunks chosen
         where = None
         if document_ids is not None:
             if not document_ids:
@@ -120,6 +127,7 @@ class VectorIndex:
             where = {"document_id": {"$in": list(document_ids)}}
         found = self.collection.query(
             query_embeddings=[query_vector],
+            ids=chunk_ids,
             n_results=min(top_k, chunk_total),
             where=where,
             include=["documents", "metadatas", "distances"],

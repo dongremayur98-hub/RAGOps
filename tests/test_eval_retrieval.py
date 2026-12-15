@@ -40,11 +40,12 @@ def test_evidence_page_found_first_scores_full_marks(fake_service, make_pdf):
     fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     item = make_item(LEAVE_TEXT, "hr/leave.pdf", 2)
 
-    rows = load_script().evaluate_items(fake_service, [item], top_k=10)
+    rows = load_script().evaluate_items(fake_service, [item])
 
     assert rows[0]["metrics"]["hit@1"] == 1.0
     assert rows[0]["metrics"]["mrr"] == 1.0
     assert rows[0]["evidence_indexed"] is True
+    assert rows[0]["stage_seconds"]["total"] >= rows[0]["stage_seconds"]["embed_query"]
 
 
 # Evidence in a file that was never ingested scores 0 and is flagged, instead of crashing,
@@ -53,7 +54,7 @@ def test_evidence_in_a_document_not_indexed_scores_zero_and_is_flagged(fake_serv
     fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
     item = make_item(LEAVE_TEXT, "hr/missing.pdf", 1)
 
-    rows = load_script().evaluate_items(fake_service, [item], top_k=10)
+    rows = load_script().evaluate_items(fake_service, [item])
 
     assert rows[0]["metrics"]["hit@10"] == 0.0
     assert rows[0]["evidence_indexed"] is False
@@ -75,7 +76,10 @@ def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeyp
     ]
     dataset.write_text("\n".join(lines) + "\n")
     script = load_script()
-    monkeypatch.setattr(script, "Settings", lambda: fake_service.settings)
+    # --top-k reaches Settings as retrieval_top_k, which retrieve() uses.
+    monkeypatch.setattr(
+        script, "Settings", lambda **values: fake_service.settings.model_copy(update=values)
+    )
     monkeypatch.setattr(script, "build_service", lambda settings: fake_service)
     runs_dir = tmp_path / "runs"
     monkeypatch.setattr(
@@ -92,5 +96,17 @@ def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeyp
     assert summary["indexed_documents"] == ["leave.pdf"]
     assert summary["items_with_evidence_not_indexed"] == 0
     assert len(summary["dataset_sha256"]) == 64
+    assert summary["retrieval_strategy"] == "vector"
+    assert summary["retrieval_top_k"] == 10
+    assert summary["seconds_p95"]["total"] >= summary["seconds_p50"]["total"] > 0
     assert len((run_folder / "items.jsonl").read_text().splitlines()) == 1
     assert "| all | 1 | 1.000" in capsys.readouterr().out
+
+
+# Nearest rank: p95 of 20 values is the 19th smallest; one value is its own every percentile.
+def test_percentile_uses_the_nearest_rank():
+    script = load_script()
+
+    assert script.percentile([float(value) for value in range(20, 0, -1)], 0.95) == 19.0
+    assert script.percentile([1.0, 2.0, 3.0, 4.0], 0.50) == 2.0
+    assert script.percentile([5.0], 0.95) == 5.0

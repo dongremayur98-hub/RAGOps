@@ -42,6 +42,10 @@ def test_defaults_match_the_plan():
     assert settings.max_question_chars == 2000
     assert settings.max_embed_tokens_per_minute == 30_000
     assert settings.retrieval_top_k == 6
+    assert settings.retrieval_strategy == "vector"  # until an evaluation run picks another
+    assert settings.fusion_candidates == 30
+    assert settings.rrf_k == 60
+    assert settings.fusion_alpha == 0.5
     assert settings.max_context_tokens == 6000
     assert settings.generation_max_output_tokens == 1024
     assert settings.generation_thinking_level == "minimal"
@@ -129,6 +133,9 @@ def test_empty_api_key_fails():
         ("max_embed_requests_per_minute", 0),
         ("max_embed_tokens_per_minute", 0),
         ("retrieval_top_k", 0),
+        ("retrieval_strategy", "semantic"),
+        ("rrf_k", 0),
+        ("fusion_alpha", 1.5),
         ("min_similarity_to_answer", 1.5),
         ("max_context_tokens", 0),
         ("generation_max_output_tokens", 0),
@@ -145,6 +152,12 @@ def test_out_of_range_value_fails(field_name, bad_value):
 def test_chunk_overlap_must_be_smaller_than_chunk_size():
     with pytest.raises(ValidationError):
         make_settings(chunk_size_tokens=100, chunk_overlap_tokens=100)
+
+
+# Fusion keeps the best retrieval_top_k of each search's candidates, so it needs at least that many.
+def test_fusion_candidates_cannot_be_fewer_than_retrieval_top_k():
+    with pytest.raises(ValidationError):
+        make_settings(retrieval_top_k=10, fusion_candidates=5)
 
 
 # Settings are read from a .env file using the RAGOPS_ prefix.

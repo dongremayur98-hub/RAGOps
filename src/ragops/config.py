@@ -62,6 +62,15 @@ class Settings(BaseSettings):
 
     # Retrieval and answering.
     retrieval_top_k: int = Field(default=6, gt=0)  # chunks retrieved per question
+    # How chunks are found (P3): "vector" (embedding similarity), "bm25" (keyword search), or
+    # both fused: "hybrid_rrf" (by rank) or "hybrid_relative" (by scaled score). It stays
+    # "vector" until an evaluation run shows another is better.
+    retrieval_strategy: Literal["vector", "bm25", "hybrid_rrf", "hybrid_relative"] = "vector"
+    # Chunks each search returns before fusion keeps the best retrieval_top_k.
+    fusion_candidates: int = Field(default=30, gt=0)
+    rrf_k: int = Field(default=60, gt=0)  # RRF score = sum of 1 / (rrf_k + rank)
+    # hybrid_relative: the vector score's weight; the BM25 score gets 1 - fusion_alpha.
+    fusion_alpha: float = Field(default=0.5, ge=0, le=1)
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
@@ -105,6 +114,16 @@ class Settings(BaseSettings):
             raise ValueError(
                 f"chunk_overlap_tokens ({self.chunk_overlap_tokens}) must be smaller than "
                 f"chunk_size_tokens ({self.chunk_size_tokens})"
+            )
+        return self
+
+    # Fusion keeps the best retrieval_top_k of the candidates, so it needs at least that many.
+    @model_validator(mode="after")
+    def check_fusion_candidates_cover_retrieval_top_k(self):
+        if self.fusion_candidates < self.retrieval_top_k:
+            raise ValueError(
+                f"fusion_candidates ({self.fusion_candidates}) must be at least "
+                f"retrieval_top_k ({self.retrieval_top_k})"
             )
         return self
 
