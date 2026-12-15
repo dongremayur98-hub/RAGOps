@@ -44,7 +44,7 @@ flowchart LR
 ```
 
 It is a **modular monolith**: one Python package, `ragops`.
-- **Phases 1–3:** a Streamlit UI calls the package directly. Storage is Chroma for vectors and SQLite for the document registry.
+- **Phases 1–3:** a Streamlit UI calls the package directly. Storage is Chroma for vectors and SQLite for the document records. From M4.1 those records live in one SQLAlchemy schema that runs on SQLite locally and on PostgreSQL in production ([ADR-0012](docs/adr/0012-sqlalchemy-schema-on-sqlite-or-postgres.md)).
 - **Phase 4 onward:** a FastAPI process and an ingestion-worker process share one PostgreSQL + pgvector database. That database is the single system of record.
 
 ## Stack

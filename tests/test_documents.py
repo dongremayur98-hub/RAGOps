@@ -1,14 +1,21 @@
-"""Tests for ragops.storage.document_registry: dedup, status rules and safe deletion."""
+"""Tests for ragops.db.documents: dedup, status rules, safe deletion and the old-registry import.
+They run on SQLite, and on PostgreSQL too when RAGOPS_TEST_DATABASE_URL is set (CI)."""
+
+import sqlite3
 
 import pytest
+from sqlalchemy.orm import Session
 
-from ragops.models import ValidatedFile
-from ragops.storage.document_registry import (
+from ragops.db.documents import (
     STATUSES,
     DocumentNotFoundError,
-    DocumentRegistry,
+    DocumentRepository,
     InvalidStatusTransitionError,
+    import_old_registry,
 )
+from ragops.db.engine import create_db_engine, prepare_database
+from ragops.db.tables import Document
+from ragops.models import ValidatedFile
 
 STAGES_BEFORE_READY = ["parsing", "chunking", "embedding", "indexing"]
 READY_DETAILS = {
@@ -22,10 +29,9 @@ READY_DETAILS = {
 }
 
 
-# A registry in a folder that does not exist yet, to check the registry creates it.
 @pytest.fixture
-def registry(tmp_path):
-    return DocumentRegistry(tmp_path / "db" / "registry.sqlite3")
+def registry(database_engine):
+    return DocumentRepository(database_engine)
 
 
 # Builds the result of a successful upload validation; sha decides whether two are the same file.
@@ -62,7 +68,7 @@ def test_create_returns_an_uploaded_record(registry):
     assert record.page_count == 20
     assert record.title is None
     assert record.chunk_count is None
-    assert record.created_at
+    assert record.created_at.endswith("+00:00")
     assert record.updated_at
 
 
@@ -107,6 +113,18 @@ def test_full_walk_to_ready_records_details(registry):
     assert ready.updated_at >= ready.created_at
 
 
+# Becoming ready makes the version the one retrieval uses, in the same transaction.
+def test_ready_switches_the_current_version(registry, database_engine):
+    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    with Session(database_engine) as session:
+        assert session.get(Document, record.id).current_version_id is None
+
+    move_to(registry, record.id, "ready")
+
+    with Session(database_engine) as session:
+        assert session.get(Document, record.id).current_version_id == record.id
+
+
 # Skipping stages or going backwards is refused.
 def test_invalid_transitions_raise(registry):
     skipping, _ = registry.create_or_get("a.pdf", make_validated("a" * 64))
@@ -148,7 +166,7 @@ def test_failed_needs_a_message_and_retry_clears_it(registry):
     assert registry.get(record.id).error_message is None
 
 
-# The row is the last thing removed, after the chunks and the file, so it can only be
+# The rows are the last thing removed, after the chunks and the file, so they can only be
 # deleted once the document is marked "deleting". Deleting twice is safe.
 def test_delete_requires_deleting_status_and_is_safe_to_repeat(registry):
     record, _ = registry.create_or_get("leave.pdf", make_validated())
@@ -173,11 +191,90 @@ def test_any_status_can_move_to_deleting(registry, status):
     assert registry.get(record.id).status == "deleting"
 
 
-# The registry is a file on disk, so its rows are still there after a restart.
-def test_records_survive_a_new_registry_on_the_same_file(tmp_path):
-    database_path = tmp_path / "registry.sqlite3"
-    record, _ = DocumentRegistry(database_path).create_or_get("leave.pdf", make_validated())
+# The database is a file on disk, so its rows are still there after a restart.
+def test_records_survive_a_new_engine_on_the_same_file(tmp_path):
+    url = f"sqlite:///{tmp_path / 'ragops.sqlite3'}"
+    first_engine = create_db_engine(url)
+    prepare_database(first_engine)
+    record, _ = DocumentRepository(first_engine).create_or_get("leave.pdf", make_validated())
+    first_engine.dispose()
 
-    reopened = DocumentRegistry(database_path)
+    reopened = create_db_engine(url)
+    prepare_database(reopened)
 
-    assert reopened.get(record.id) == record
+    assert DocumentRepository(reopened).get(record.id) == record
+
+
+# The Phase 1 registry table, frozen here so the import can be tested after its module is gone.
+OLD_REGISTRY_SQL = """
+CREATE TABLE documents (
+    id TEXT PRIMARY KEY, filename TEXT NOT NULL, title TEXT, sha256 TEXT NOT NULL UNIQUE,
+    size_bytes INTEGER NOT NULL, page_count INTEGER NOT NULL, chunk_count INTEGER,
+    status TEXT NOT NULL, error_message TEXT, parser_version TEXT, chunker_id TEXT,
+    embedding_model TEXT, embedding_dim INTEGER, collection_name TEXT,
+    created_at TEXT NOT NULL, updated_at TEXT NOT NULL
+);
+"""
+
+
+# Writes an old registry file with one ready and one failed document.
+def write_old_registry(path):
+    connection = sqlite3.connect(path)
+    connection.executescript(OLD_REGISTRY_SQL)
+    connection.execute(
+        "INSERT INTO documents VALUES (?, ?, ?, ?, 1000, 12, 30, 'ready', NULL, 'pymupdf-2.2',"
+        " 'sentence-512-64', 'gemini-embedding-2', 768, 'chunks__x', ?, ?)",
+        [
+            "11111111-1111-4111-8111-111111111111",
+            "leave.pdf",
+            "Leave Policy",
+            "a" * 64,
+            "2026-12-14T10:00:00+00:00",
+            "2026-12-14T10:05:00+00:00",
+        ],
+    )
+    connection.execute(
+        "INSERT INTO documents VALUES (?, 'big.pdf', NULL, ?, 9000, 80, NULL, 'failed',"
+        " 'quota', NULL, NULL, NULL, NULL, NULL, ?, ?)",
+        [
+            "22222222-2222-4222-8222-222222222222",
+            "b" * 64,
+            "2026-12-15T09:00:00+00:00",
+            "2026-12-15T09:01:00+00:00",
+        ],
+    )
+    connection.commit()
+    connection.close()
+
+
+# Documents indexed before the database existed keep their ids, statuses and times, so their
+# chunks in Chroma stay listed; the old file is left untouched.
+def test_import_copies_the_old_registry_once(database_engine, tmp_path):
+    old_path = tmp_path / "registry.sqlite3"
+    write_old_registry(old_path)
+    old_bytes = old_path.read_bytes()
+
+    assert import_old_registry(database_engine, old_path) == 2
+    assert import_old_registry(database_engine, old_path) == 0
+
+    registry = DocumentRepository(database_engine)
+    ready = registry.get("11111111-1111-4111-8111-111111111111")
+    assert ready.status == "ready"
+    assert ready.title == "Leave Policy"
+    assert ready.chunk_count == 30
+    assert ready.created_at == "2026-12-14T10:00:00+00:00"
+    failed = registry.get("22222222-2222-4222-8222-222222222222")
+    assert failed.status == "failed"
+    assert failed.error_message == "quota"
+    assert [record.filename for record in registry.list_documents()] == ["big.pdf", "leave.pdf"]
+    with Session(database_engine) as session:
+        assert session.get(Document, ready.id).current_version_id == ready.id
+        assert session.get(Document, failed.id).current_version_id is None
+    assert old_path.read_bytes() == old_bytes
+    # An imported failed document can be retried like any other.
+    registry.update_status(failed.id, "parsing")
+
+
+# Without an old registry file there is nothing to import.
+def test_import_without_an_old_file_does_nothing(database_engine, tmp_path):
+    assert import_old_registry(database_engine, tmp_path / "missing.sqlite3") == 0

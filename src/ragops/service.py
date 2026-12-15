@@ -17,6 +17,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 from ragops.config import Settings
+from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
+from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
 from ragops.generation.answer import answer_question
 from ragops.ingestion.pipeline import ingest_file, settings_chunker_id
 from ragops.logging_setup import TraceWriter, trace_id_var
@@ -32,7 +34,6 @@ from ragops.retrieval.query_transform import (
     standalone_question,
 )
 from ragops.retrieval.rerank import CohereReranker, RerankError
-from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.file_store import FileStore
 from ragops.storage.usage_ledger import UsageLedger
@@ -64,7 +65,7 @@ class RagService:
         embed_query: Callable[[str], list[float]],
         generate_json: Callable,
         vector_index: VectorIndex,
-        registry: DocumentRegistry,
+        registry: DocumentRepository,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
@@ -392,6 +393,12 @@ def _trace_record(
 # Creates the real parts, each with its own file or folder under settings.data_dir.
 def build_service(settings: Settings) -> RagService:
     data_dir = settings.data_dir
+    data_dir.mkdir(parents=True, exist_ok=True)
+    engine = create_db_engine(resolve_database_url(settings.database_url, data_dir))
+    prepare_database(engine)
+    imported = import_old_registry(engine, data_dir / "registry.sqlite3")
+    if imported:
+        logger.info("imported documents from the old registry", extra={"documents": imported})
     usage_ledger = UsageLedger(data_dir / "usage.sqlite3")
     embedding_cache = EmbeddingCache(data_dir / "embedding_cache.sqlite3")
     provider = GeminiProvider(build_client(settings), settings, usage_ledger, embedding_cache)
@@ -414,7 +421,7 @@ def build_service(settings: Settings) -> RagService:
         embed_query=provider.embed_query,
         generate_json=provider.generate_json,
         vector_index=VectorIndex(data_dir / "chroma", name),
-        registry=DocumentRegistry(data_dir / "registry.sqlite3"),
+        registry=DocumentRepository(engine),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),

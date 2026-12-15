@@ -42,7 +42,8 @@ class UsageLedger:
         with closing(self._connect()) as connection, connection:
             connection.executescript(_CREATE_TABLE_SQL)
 
-    # Opens a short-lived connection for one operation (see DocumentRegistry for why).
+    # Opens a short-lived connection for one operation, so no connection is shared between
+    # threads (Streamlit runs each user session in its own thread).
     def _connect(self) -> sqlite3.Connection:
         return sqlite3.connect(self.database_path)
 

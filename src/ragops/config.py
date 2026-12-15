@@ -128,8 +128,13 @@ class Settings(BaseSettings):
     model_prices: dict[str, ModelPrice] = Field(default_factory=lambda: dict(DEFAULT_MODEL_PRICES))
     prices_checked_on: date = date(2026, 12, 15)
 
-    # Uploaded originals, the document registry and the vector index live under this folder.
+    # Uploaded originals, the database file and the vector index live under this folder.
     data_dir: Path = Path("data")
+    # The database for documents, jobs and conversations. None means a SQLite file,
+    # data_dir/ragops.sqlite3. A PostgreSQL URL looks like
+    # postgresql+psycopg://user:password@localhost:5432/ragops; it holds a password, so it is
+    # secret.
+    database_url: SecretStr | None = None
 
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")

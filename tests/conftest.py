@@ -2,6 +2,7 @@
 
 import hashlib
 import math
+import os
 import random
 
 import pymupdf  # tests build their own PDFs; the app reads PDFs only in pdf_parser.py
@@ -127,12 +128,12 @@ def fake_llm():
 # embedder embeds a question like a chunk, so a question equal to a chunk's text finds that
 # chunk with similarity 1.0.
 @pytest.fixture
-def fake_service(tmp_path, fake_embedder, fake_llm):
+def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
     from ragops.config import Settings
+    from ragops.db.documents import DocumentRepository
     from ragops.logging_setup import TraceWriter
     from ragops.models import Chunk
     from ragops.service import RagService
-    from ragops.storage.document_registry import DocumentRegistry
     from ragops.storage.file_store import FileStore
     from ragops.storage.usage_ledger import UsageLedger
     from ragops.storage.vector_index import VectorIndex
@@ -146,8 +147,53 @@ def fake_service(tmp_path, fake_embedder, fake_llm):
         embed_query=embed_query,
         generate_json=fake_llm.generate_json,
         vector_index=VectorIndex(tmp_path / "chroma", "chunks__test__768__sentence-512-64"),
-        registry=DocumentRegistry(tmp_path / "registry.sqlite3"),
+        registry=DocumentRepository(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
     )
+
+
+# A migrated, empty SQLite database in tmp_path, with the default tenant.
+@pytest.fixture
+def sqlite_engine(tmp_path):
+    from ragops.db.engine import create_db_engine, prepare_database
+
+    engine = create_db_engine(f"sqlite:///{tmp_path / 'ragops.sqlite3'}")
+    prepare_database(engine)
+    yield engine
+    engine.dispose()
+
+
+# The same empty database on each backend the code supports: SQLite always, and PostgreSQL
+# when RAGOPS_TEST_DATABASE_URL names a server (CI starts one). Each PostgreSQL test starts
+# from an empty schema: every migration is undone, then applied again.
+@pytest.fixture(params=["sqlite", pytest.param("postgres", marks=pytest.mark.postgres)])
+def database_engine(request, tmp_path):
+    from alembic import command
+
+    from ragops.db.engine import (
+        alembic_config,
+        create_db_engine,
+        prepare_database,
+        upgrade_to_head,
+    )
+
+    if request.param == "sqlite":
+        yield request.getfixturevalue("sqlite_engine")
+        return
+    url = os.environ.get("RAGOPS_TEST_DATABASE_URL")
+    if not url:
+        # CI always provides a server, so a missing URL there is a broken setup, not a skip.
+        if os.environ.get("CI"):
+            pytest.fail("RAGOPS_TEST_DATABASE_URL must be set in CI")
+        pytest.skip("RAGOPS_TEST_DATABASE_URL is not set")
+    engine = create_db_engine(url)
+    config = alembic_config(url)
+    with engine.begin() as connection:
+        config.attributes["connection"] = connection
+        command.downgrade(config, "base")
+    upgrade_to_head(engine)
+    prepare_database(engine)
+    yield engine
+    engine.dispose()

@@ -1,4 +1,4 @@
-"""Integration tests for the ingestion pipeline: a real registry, file store and Chroma index
+"""Integration tests for the ingestion pipeline: a real database, file store and Chroma index
 in a temporary folder, with the FakeEmbedder instead of Gemini."""
 
 from types import SimpleNamespace
@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 
 from ragops.config import Settings
+from ragops.db.documents import DocumentRepository
 from ragops.ingestion.pdf_parser import PARSER_VERSION
 from ragops.ingestion.pipeline import IngestionError, ingest_file
 from ragops.ingestion.validation import InvalidFileError
-from ragops.storage.document_registry import DocumentRegistry
 from ragops.storage.file_store import FileStore
 from ragops.storage.vector_index import VectorIndex
 
@@ -23,9 +23,9 @@ PAGE_TEXTS = [
 
 # Everything the pipeline needs, built in tmp_path, plus an ingest() helper.
 @pytest.fixture
-def parts(tmp_path, fake_embedder):
+def parts(tmp_path, fake_embedder, sqlite_engine):
     settings = Settings(_env_file=None, gemini_api_key="fake-key", data_dir=tmp_path)
-    registry = DocumentRegistry(tmp_path / "registry.sqlite3")
+    registry = DocumentRepository(sqlite_engine)
     file_store = FileStore(tmp_path / "files")
     vector_index = VectorIndex(tmp_path / "chroma", COLLECTION)
 

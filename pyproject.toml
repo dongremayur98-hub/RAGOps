@@ -6,13 +6,16 @@ readme = "README.md"
 authors = [{ name = "Mayur Dongre" }]
 requires-python = ">=3.12"
 dependencies = [
+    "alembic>=1.20.1",
     "chromadb>=1.5.9",
     "google-genai>=3.9.0",
     "httpx>=0.28",
     "llama-index-core>=0.14.26",
     "llama-index-retrievers-bm25>=0.9.0",
+    "psycopg[binary]>=3.3.10",
     "pydantic-settings>=2.16.4",
     "pymupdf>=2.2",
+    "sqlalchemy>=2.1.10",
     "streamlit>=1.68.0",
 ]
 
@@ -36,6 +39,7 @@ testpaths = ["tests"]
 strict = true
 markers = [
     "live: calls a real external API and needs RAGOPS_GEMINI_API_KEY; run by hand with pytest -m live",
+    "postgres: needs a PostgreSQL server at RAGOPS_TEST_DATABASE_URL (CI starts one); skipped without it",
 ]
 # PyMuPDF's SWIG bindings trigger this on import under Python 3.12+; it is not our code to fix.
 filterwarnings = ["ignore:builtin type .* has no __module__ attribute:DeprecationWarning"]
