@@ -22,6 +22,7 @@ from ragops.providers.gemini import (
     UsageLimitError,
     build_client,
 )
+from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
 
 
@@ -94,8 +95,9 @@ def make_provider(tmp_path, settings=None, client=None):
     client = client or FakeClient()
     ledger = UsageLedger(tmp_path / "usage.sqlite3")
     clock = FakeClock()
+    cache = EmbeddingCache(tmp_path / "embedding_cache.sqlite3")
     provider = GeminiProvider(
-        client, settings, ledger, sleep=clock.sleep, monotonic=clock.monotonic
+        client, settings, ledger, cache, sleep=clock.sleep, monotonic=clock.monotonic
     )
     return provider, client, ledger, clock
 
@@ -238,7 +240,12 @@ def test_judge_json_stops_at_the_shared_budget(tmp_path):
 @pytest.mark.live
 def test_live_generate_json_and_embed_query(tmp_path):
     settings = Settings()
-    provider = GeminiProvider(build_client(settings), settings, UsageLedger(tmp_path / "u.db"))
+    provider = GeminiProvider(
+        build_client(settings),
+        settings,
+        UsageLedger(tmp_path / "u.db"),
+        EmbeddingCache(tmp_path / "cache.db"),
+    )
 
     result = provider.generate_json(
         "Source S1: The Eiffel Tower was completed in 1889.\n"

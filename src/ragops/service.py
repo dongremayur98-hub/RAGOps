@@ -25,6 +25,7 @@ from ragops.providers.gemini import GeminiProvider, build_client
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
 from ragops.retrieval.keyword import keyword_search
 from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
+from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.file_store import FileStore
 from ragops.storage.usage_ledger import UsageLedger
 from ragops.storage.vector_index import VectorIndex, collection_name
@@ -248,7 +249,8 @@ def _trace_record(trace_id, question, document_ids, retrieved, answer, stage_sec
 def build_service(settings: Settings) -> RagService:
     data_dir = settings.data_dir
     usage_ledger = UsageLedger(data_dir / "usage.sqlite3")
-    provider = GeminiProvider(build_client(settings), settings, usage_ledger)
+    embedding_cache = EmbeddingCache(data_dir / "embedding_cache.sqlite3")
+    provider = GeminiProvider(build_client(settings), settings, usage_ledger, embedding_cache)
     name = collection_name(
         settings.embedding_model,
         settings.embedding_dimensions,

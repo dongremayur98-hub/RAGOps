@@ -21,6 +21,7 @@ from ragops.providers.gemini import (
     chunks_per_request,
     estimate_cost_usd,
 )
+from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
 
 
@@ -112,8 +113,9 @@ def make_provider(tmp_path, settings=None, client=None):
     client = client or FakeClient()
     ledger = UsageLedger(tmp_path / "usage.sqlite3")
     clock = FakeClock()
+    cache = EmbeddingCache(tmp_path / "embedding_cache.sqlite3")
     provider = GeminiProvider(
-        client, settings, ledger, sleep=clock.sleep, monotonic=clock.monotonic
+        client, settings, ledger, cache, sleep=clock.sleep, monotonic=clock.monotonic
     )
     return provider, client, ledger, clock
 
@@ -261,13 +263,75 @@ def test_wait_follows_the_request_budget_when_tokens_are_few(tmp_path):
 def test_pacing_carries_over_to_the_next_call_unless_time_has_passed(tmp_path):
     provider, _, _, clock = make_provider(tmp_path)
 
-    provider.embed_documents(make_chunks(1))
-    provider.embed_documents(make_chunks(1))
+    provider.embed_documents(make_chunks(1, title="First"))
+    provider.embed_documents(make_chunks(1, title="Second"))
     assert clock.sleeps == [2.0]
 
     clock.now += 100
-    provider.embed_documents(make_chunks(1))
+    provider.embed_documents(make_chunks(1, title="Third"))
     assert clock.sleeps == [2.0]
+
+
+# Embedding the same chunks again costs nothing: no request, no ledger entry, same vectors.
+def test_texts_embedded_before_come_from_the_cache(tmp_path):
+    provider, client, ledger, _ = make_provider(tmp_path)
+    first = provider.embed_documents(make_chunks(3))
+
+    second = provider.embed_documents(make_chunks(3))
+
+    assert second == first
+    assert len(client.models.requests) == 1
+    assert ledger.calls_today(EMBEDDING_CALL_KIND) == 1
+
+
+# Each batch is cached as soon as it arrives, so when a later batch fails (the daily quota,
+# say), a retry sends only what is still missing.
+def test_a_retry_after_a_failure_sends_only_the_missing_batches(tmp_path):
+    provider, client, _, _ = make_provider(tmp_path)
+    real_embed_content = client.models.embed_content
+
+    def fail_on_second_request(**request):
+        if len(client.models.requests) == 1:
+            raise RuntimeError("daily quota used up")
+        return real_embed_content(**request)
+
+    client.models.embed_content = fail_on_second_request
+    with pytest.raises(RuntimeError):
+        provider.embed_documents(make_chunks(60))
+    client.models.embed_content = real_embed_content
+
+    vectors = provider.embed_documents(make_chunks(60))
+
+    request_sizes = []
+    for request in client.models.requests:
+        request_sizes.append(len(request["texts"]))
+    assert request_sizes == [55, 5]
+    assert len(vectors) == 60
+
+
+# The same text twice (a repeated header chunk, say) is sent once and used for both.
+def test_a_repeated_text_is_sent_once(tmp_path):
+    provider, client, _, _ = make_provider(tmp_path)
+    chunks = make_chunks(2)
+    chunks[1] = Chunk("doc-1:1:1", "doc-1", "a.pdf", chunks[0].title, 1, 1, chunks[0].text)
+
+    vectors = provider.embed_documents(chunks)
+
+    assert client.models.requests[0]["texts"] == [
+        "title: Leave Policy | text: Chunk number 0 about leave."
+    ]
+    assert vectors[0] == vectors[1]
+
+
+# Evaluation runs ask the same questions every time; after the first run they are free.
+def test_a_repeated_question_is_embedded_once(tmp_path):
+    provider, client, _, _ = make_provider(tmp_path)
+
+    first = provider.embed_query("How long is FMLA leave?")
+    second = provider.embed_query("How long is FMLA leave?")
+
+    assert second == first
+    assert len(client.models.requests) == 1
 
 
 # Proves the real API returns one normalized 768-value vector per chunk. Sends made-up text.
@@ -275,7 +339,8 @@ def test_pacing_carries_over_to_the_next_call_unless_time_has_passed(tmp_path):
 def test_live_embeds_two_chunks(tmp_path):
     settings = Settings()
     ledger = UsageLedger(tmp_path / "usage.sqlite3")
-    provider = GeminiProvider(build_client(settings), settings, ledger)
+    cache = EmbeddingCache(tmp_path / "embedding_cache.sqlite3")
+    provider = GeminiProvider(build_client(settings), settings, ledger, cache)
     chunks = [
         Chunk("doc-1:1:0", "doc-1", "sample.pdf", "Sample", 1, 0, "The Eiffel Tower is in Paris."),
         Chunk("doc-1:1:1", "doc-1", "sample.pdf", "Sample", 1, 1, "Invoices need approval."),
