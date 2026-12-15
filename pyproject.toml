@@ -11,6 +11,7 @@ dependencies = [
     "llama-index-core>=0.14.26",
     "pydantic-settings>=2.16.4",
     "pymupdf>=2.2",
+    "streamlit>=1.68.0",
 ]
 
 [build-system]

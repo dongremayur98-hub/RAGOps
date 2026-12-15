@@ -1,0 +1,7 @@
+# Streamlit settings for the RAGOps page (app/streamlit_app.py).
+
+[server]
+maxUploadSize = 25  # MB; matches the default RAGOPS_MAX_UPLOAD_MB
+
+[browser]
+gatherUsageStats = false  # send no usage statistics to Streamlit

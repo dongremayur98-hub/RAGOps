@@ -131,7 +131,7 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | 12 | Build the prompt | P1 (built) | Rules as the system instruction (static, so implicit caching can reuse them), then numbered `<source id="S1" file="…" page="…">` blocks of untrusted data with `&`, `<`, `>` and `"` escaped so a document can't close its block, then the question. `PROMPT_VERSION` is recorded in every trace |
 | 13 | Generate | P1 (built) | Structured output `{answer_found, sentences: [{text, source_ids}]}` via `response_schema`; explicit thinking level (minimal), output limit, timeout and retries; tokens (thinking counted as output) and estimated cost go to the usage ledger. Unparseable output (for example cut at `MAX_TOKENS`) is an error, not an empty answer |
 | 14 | Validate citations | P1 (built)/P2 | Deterministic: cited ids ⊆ provided ids, and every sentence is cited. Invalid ids are removed and the answer flagged; a sentence left without a source is dropped; if none is left, the system abstains. P2 adds a judge check that each source supports its sentence |
-| 15 | Return the answer | P1 | Rendered as **plain text**, with sources (file, page), a retrieved-context inspector and the trace id |
+| 15 | Return the answer | P1 (built) | `app/streamlit_app.py` renders every model and document string with `st.text` (no Markdown, no HTML), with sources (file, page), a retrieved-context inspector (similarity, page, text) and the trace id. Formatting lives in `presentation.py`, so it is tested without Streamlit |
 
 ```mermaid
 sequenceDiagram
