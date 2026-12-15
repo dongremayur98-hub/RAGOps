@@ -11,6 +11,11 @@ permissions:
 jobs:
   lint-and-test:
     runs-on: ubuntu-latest
+    env:
+      # On Linux uv hard-links installed files from its cache, and NLTK (used by LlamaIndex's
+      # sentence splitter) refuses to open a data file that has more than one link.
+      # Copying gives every file a single link. macOS uses copy-on-write clones, so it's fine.
+      UV_LINK_MODE: copy
     steps:
       # Actions are pinned to full commit SHAs, because a tag can be moved to different code.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1

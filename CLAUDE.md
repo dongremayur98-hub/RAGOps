@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) waits for the key; its work so far is on the local branch `phase-0/m0.2-gemini-check`. The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once both are done. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) is in review.
+**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) waits for the key; its work so far is on the local branch `phase-0/m0.2-gemini-check`. The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once both are done. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) is merged; M1.2 (chunking, document registry, file store) is in review. M1.3 needs the key.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 
@@ -31,6 +31,7 @@ P0 Foundation → P1 Basic RAG → P2 Evaluation → P3 Retrieval engineering �
   - run at most 2 heavy processes at a time
 - Use Python 3.12, managed by uv. The python.org 3.12 install fails SSL verification for stdlib `urllib`, so prefer uv's Python.
 - **Install packages only into the project's `.venv`**, with `uv add` (or `uv add --dev` for dev tools). Never install anything system-wide without the owner's approval. That means no plain `pip install` (global, `--user` or `sudo`), `uv tool install`, `brew install` or `npm install -g`.
+- On Linux (CI, and the Docker image from P8) install with `UV_LINK_MODE=copy`. uv's default there hard-links files from its cache, and NLTK, which LlamaIndex's sentence splitter uses, refuses to open a data file with more than one link. macOS uses copy-on-write clones, so local installs are fine.
 - Claude Code plugins enabled for this project (in `.claude/settings.json`):
   - **context7:** a remote docs server; nothing runs locally. Queries go to context7.com, so never put document text or secrets in them.
   - **superpowers:** skills for TDD, debugging and planning.
