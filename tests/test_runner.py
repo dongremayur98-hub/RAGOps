@@ -1,0 +1,249 @@
+"""Tests for the evaluation runner (M2.5) with real storage and fake Gemini parts."""
+
+import json
+
+import pytest
+from pydantic import ValidationError
+
+from ragops.config import Settings
+from ragops.evaluation.answer_judges import (
+    AnswerVerdict,
+    ClaimCheck,
+    GroundingVerdict,
+    PairCheck,
+)
+from ragops.evaluation.golden import GoldenItem, write_golden_items
+from ragops.evaluation.judge_cache import JudgeCache
+from ragops.evaluation.runner import (
+    EvalConfig,
+    config_hash,
+    config_snapshot,
+    load_config,
+    planned_calls,
+    resolve_settings,
+    run_evaluation,
+    select_items,
+)
+from ragops.providers.gemini import CallCapExceededError, GenerationResult
+
+LEAVE_TEXT = "Employees accrue annual leave every month."
+PAYROLL_TEXT = "Payroll taxes are withheld from every paycheck."
+
+
+def item(item_id, question, page, split="dev", answerable=True):
+    return GoldenItem(
+        id=item_id,
+        question=question,
+        answerable=answerable,
+        reference_answer="Leave accrues every month." if answerable else "",
+        evidence=[{"file": "hr/leave.pdf", "page": page, "quote": question}] if answerable else [],
+        department="hr",
+        type="factoid" if answerable else "unanswerable",
+        difficulty="easy",
+        source="human",
+        reviewed=True,
+        split=split,
+    )
+
+
+class FakeJudge:
+    """Returns a fully supported, correct verdict and counts its calls."""
+
+    def __init__(self):
+        self.calls = 0
+
+    def judge_json(self, prompt, schema, *, system_instruction):
+        self.calls += 1
+        if schema is GroundingVerdict:
+            value = GroundingVerdict(
+                claims=[ClaimCheck(claim="Leave accrues monthly.", supported=True)],
+                pairs=[PairCheck(pair_id="P1", supports=True)],
+            )
+        else:
+            value = AnswerVerdict(correctness="correct", relevance=5, reason="matches")
+        return GenerationResult(value=value, input_tokens=50, output_tokens=10, cost_usd=0.001)
+
+
+@pytest.fixture
+def dataset(tmp_path):
+    path = tmp_path / "golden.jsonl"
+    items = [
+        item("hr-001", LEAVE_TEXT, 2),
+        item("hr-002", PAYROLL_TEXT, 1),
+        item("hr-003", "What is the dress code?", 1, answerable=False),
+        item("hr-004", LEAVE_TEXT, 2, split="test"),
+    ]
+    write_golden_items(path, items)
+    return path
+
+
+@pytest.fixture
+def indexed_service(fake_service, make_pdf):
+    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    return fake_service
+
+
+def config(dataset, mode="retrieval", **settings):
+    return EvalConfig(name="test-run", dataset=dataset, split="dev", mode=mode, settings=settings)
+
+
+def test_load_config_reads_toml_and_rejects_unknown_keys(tmp_path):
+    good = tmp_path / "good.toml"
+    good.write_text('name = "bm25"\ndataset = "d.jsonl"\n[settings]\nretrieval_strategy = "bm25"\n')
+    assert load_config(good).settings == {"retrieval_strategy": "bm25"}
+
+    typo = tmp_path / "typo.toml"
+    typo.write_text('name = "x"\ndataset = "d.jsonl"\nmodee = "retrieval"\n')
+    with pytest.raises(ValidationError):
+        load_config(typo)
+
+
+def test_resolve_settings_validates_overrides_before_any_call(fake_service):
+    base = fake_service.settings
+    assert resolve_settings(base, {"retrieval_strategy": "bm25"}).retrieval_strategy == "bm25"
+    with pytest.raises(ValueError, match="unknown"):
+        resolve_settings(base, {"retreival_strategy": "bm25"})
+    with pytest.raises(ValueError, match="may not set"):
+        resolve_settings(base, {"gemini_api_key": "other"})
+    with pytest.raises(ValidationError):  # a rule across fields still holds
+        resolve_settings(base, {"fusion_candidates": 3, "retrieval_top_k": 6})
+
+
+def test_snapshot_never_holds_the_key_and_its_hash_follows_the_settings(dataset):
+    settings = Settings(_env_file=None, gemini_api_key="secret-key")
+    snapshot = config_snapshot(config(dataset), settings)
+
+    assert "secret-key" not in json.dumps(snapshot)
+    other = config_snapshot(config(dataset), settings.model_copy(update={"retrieval_top_k": 3}))
+    assert config_hash(snapshot) != config_hash(other)
+
+
+def test_select_items_by_split(dataset):
+    from ragops.evaluation.golden import load_golden_items
+
+    items = load_golden_items(dataset)
+    assert [i.id for i in select_items(items, "dev")] == ["hr-001", "hr-002", "hr-003"]
+    assert [i.id for i in select_items(items, "test")] == ["hr-004"]
+    assert len(select_items(items, "all")) == 4
+
+
+def test_planned_calls_bound_the_cost(dataset):
+    from ragops.evaluation.golden import load_golden_items
+
+    dev = select_items(load_golden_items(dataset), "dev")
+    assert planned_calls(dev, "retrieval")["query_embeddings_at_most"] == 2  # answerable only
+    assert planned_calls(dev, "judged") == {
+        "items": 3,
+        "query_embeddings_at_most": 3,
+        "answer_calls_at_most": 3,
+        "judge_calls_at_most": 6,
+    }
+
+
+def test_retrieval_run_writes_the_four_files(indexed_service, dataset, tmp_path):
+    outcome = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path / "runs")
+
+    names = sorted(path.name for path in outcome.folder.iterdir())
+    assert names == ["config.json", "environment.json", "items.jsonl", "summary.json"]
+    assert outcome.complete is True
+    summary = json.loads((outcome.folder / "summary.json").read_text())
+    assert summary["items_done"] == 2  # the unanswerable dev item is skipped in retrieval mode
+    assert summary["retrieval"]["overall"]["hit@1"] == 1.0
+    assert summary["indexed_documents"] == ["leave.pdf"]
+    assert outcome.folder.name.endswith("_test-run_" + summary["config_hash"])
+
+
+# Acceptance criterion: retrieval-only runs are deterministic.
+def test_retrieval_runs_are_deterministic(indexed_service, dataset, tmp_path):
+    first = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path / "a")
+    second = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path / "b")
+
+    assert first.summary["retrieval"] == second.summary["retrieval"]
+    assert first.summary["config_hash"] == second.summary["config_hash"]
+
+
+def test_answers_run_records_answer_metrics_and_cost(indexed_service, dataset, tmp_path):
+    outcome = run_evaluation(
+        config(dataset, mode="answers"), service=indexed_service, runs_dir=tmp_path
+    )
+
+    answers = outcome.summary["answers"]
+    assert answers["citation_validity"] == 1.0
+    assert answers["unanswerable_abstained"] == 1.0
+    assert outcome.summary["cost_usd"]["answers"] == pytest.approx(0.0002)  # 2 answered x FakeLLM
+    rows = [json.loads(line) for line in (outcome.folder / "items.jsonl").read_text().splitlines()]
+    assert rows[0]["sentences"][0]["source_ids"] == ["S1"]
+
+
+def test_judged_run_scores_answers_and_reuses_cached_verdicts(indexed_service, dataset, tmp_path):
+    judge = FakeJudge()
+    cache = JudgeCache(tmp_path / "judge_cache.sqlite3")
+    judged = config(dataset, mode="judged")
+
+    first = run_evaluation(
+        judged,
+        service=indexed_service,
+        runs_dir=tmp_path / "a",
+        judge_json=judge.judge_json,
+        judge_cache=cache,
+    )
+    calls_after_first = judge.calls
+    second = run_evaluation(
+        judged,
+        service=indexed_service,
+        runs_dir=tmp_path / "b",
+        judge_json=judge.judge_json,
+        judge_cache=cache,
+    )
+
+    assert calls_after_first == 4  # 2 answered items x 2 judge calls
+    assert judge.calls == calls_after_first  # every verdict came from the cache
+    assert first.summary["judges"]["faithfulness"] == 1.0
+    assert first.summary["judges"]["correctness_score"] == 1.0
+    assert first.summary["cost_usd"]["judges"] == pytest.approx(0.004)
+    assert second.summary["cost_usd"]["judges"] == 0.0
+
+
+def test_judged_run_needs_a_judge(indexed_service, dataset, tmp_path):
+    with pytest.raises(ValueError, match="judge"):
+        run_evaluation(config(dataset, mode="judged"), service=indexed_service, runs_dir=tmp_path)
+
+
+# A cap stops the run cleanly, keeps what was done, and --resume finishes it without
+# repeating an item.
+def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tmp_path):
+    real_retrieve = indexed_service.retrieve
+    questions = []
+
+    def capped_retrieve(question, document_ids=None):
+        questions.append(question)
+        if len(questions) == 2:
+            raise CallCapExceededError("daily cap reached")
+        return real_retrieve(question, document_ids)
+
+    indexed_service.retrieve = capped_retrieve
+    stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
+    assert stopped.complete is False
+    assert "CallCapExceededError" in stopped.summary["stopped_by"]
+    assert stopped.summary["items_done"] == 1
+
+    resumed = run_evaluation(
+        config(dataset), service=indexed_service, runs_dir=tmp_path, resume_folder=stopped.folder
+    )
+    assert resumed.complete is True
+    assert resumed.summary["items_done"] == 2
+    ids = [
+        json.loads(line)["id"] for line in (stopped.folder / "items.jsonl").read_text().splitlines()
+    ]
+    assert ids == ["hr-001", "hr-002"]
+    assert questions == [LEAVE_TEXT, PAYROLL_TEXT, PAYROLL_TEXT]  # hr-001 was not asked again
+
+
+def test_resume_refuses_a_changed_config(indexed_service, dataset, tmp_path):
+    first = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
+    indexed_service.settings = indexed_service.settings.model_copy(update={"retrieval_top_k": 3})
+
+    with pytest.raises(ValueError, match="different config"):
+        run_evaluation(
+            config(dataset), service=indexed_service, runs_dir=tmp_path, resume_folder=first.folder
+        )

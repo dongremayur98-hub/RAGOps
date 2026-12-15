@@ -1,0 +1,11 @@
+# Baseline v1 (M2.5): the Phase 1 pipeline answered and judged on the dev split.
+# Per item: one query embedding, at most one answer call and two judge calls. Judge verdicts
+# are cached, so a resumed or repeated run only pays for new answers.
+name = "baseline-judged"
+description = "Baseline v1: vector retrieval, answers and judges on the dev split."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "judged"
+
+[settings]
+retrieval_strategy = "vector"

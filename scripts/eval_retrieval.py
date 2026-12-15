@@ -12,63 +12,14 @@ Writes eval/runs/<run id>/summary.json (committed) and items.jsonl (ignored by g
 """
 
 import argparse
-import math
 import sys
 from pathlib import Path
 
 from ragops.config import Settings
-from ragops.evaluation.golden import Evidence, GoldenItem, load_golden_items
-from ragops.evaluation.relevance import matched_evidence
-from ragops.evaluation.retrieval_metrics import hit_rate_at_k, mean, recall_at_k, reciprocal_rank
+from ragops.evaluation.golden import GoldenItem, load_golden_items
+from ragops.evaluation.retrieval_metrics import averages, item_metrics, latency_percentiles
 from ragops.evaluation.runs import describe_run, indexed_filenames, write_run
 from ragops.service import RagService, build_service
-
-HIT_RATE_KS = (1, 3, 5, 10)
-RECALL_KS = (5, 10)
-
-
-# Computes every metric of one item from its retrieved chunks (best first) and its evidence.
-def item_metrics(retrieved: list, evidence: list[Evidence]) -> dict:
-    matches = matched_evidence(retrieved, evidence)
-    relevance = [bool(matched) for matched in matches]
-    metrics = {}
-    for k in HIT_RATE_KS:
-        metrics[f"hit@{k}"] = hit_rate_at_k(relevance, k)
-    for k in RECALL_KS:
-        metrics[f"recall@{k}"] = recall_at_k(matches, len(evidence), k)
-    metrics["mrr"] = reciprocal_rank(relevance)
-    return metrics
-
-
-# Averages each metric over a group of items; None when the group is empty.
-def averages(rows: list[dict]) -> dict:
-    names = [f"hit@{k}" for k in HIT_RATE_KS] + [f"recall@{k}" for k in RECALL_KS] + ["mrr"]
-    result = {}
-    for name in names:
-        value = mean([row["metrics"][name] for row in rows])
-        result[name] = None if value is None else round(value, 4)
-    result["items"] = len(rows)
-    return result
-
-
-# The value below which the given fraction of values fall (nearest rank), e.g. 0.95 for p95.
-def percentile(values: list[float], fraction: float) -> float:
-    ordered = sorted(values)
-    return ordered[max(math.ceil(fraction * len(ordered)) - 1, 0)]
-
-
-# p50 and p95 seconds of each retrieval stage (and the total) over all items.
-def latency_percentiles(rows: list[dict]) -> tuple[dict, dict]:
-    seconds_by_stage = {}
-    for row in rows:
-        for stage, seconds in row["stage_seconds"].items():
-            seconds_by_stage.setdefault(stage, []).append(seconds)
-    p50 = {}
-    p95 = {}
-    for stage, values in seconds_by_stage.items():
-        p50[stage] = round(percentile(values, 0.50), 4)
-        p95[stage] = round(percentile(values, 0.95), 4)
-    return p50, p95
 
 
 # Retrieves once per item (one query embedding each) and scores the results against the

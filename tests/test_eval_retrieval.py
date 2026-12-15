@@ -103,15 +103,6 @@ def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeyp
     assert "| all | 1 | 1.000" in capsys.readouterr().out
 
 
-# Nearest rank: p95 of 20 values is the 19th smallest; one value is its own every percentile.
-def test_percentile_uses_the_nearest_rank():
-    script = load_script()
-
-    assert script.percentile([float(value) for value in range(20, 0, -1)], 0.95) == 19.0
-    assert script.percentile([1.0, 2.0, 3.0, 4.0], 0.50) == 2.0
-    assert script.percentile([5.0], 0.95) == 5.0
-
-
 # The right page is not enough: a chunk that doesn't hold the quote's words is not evidence.
 def test_chunk_on_the_evidence_page_without_the_quote_is_not_a_hit(fake_service, make_pdf):
     fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
