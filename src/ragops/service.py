@@ -71,6 +71,9 @@ MAX_HISTORY_QUESTIONS = 5
 # The worker name for jobs a caller runs itself (ingest, delete_document) instead of a worker.
 INLINE_WORKER = "inline"
 
+# Statuses a version is only in while a worker is ingesting it.
+INTERRUPTED_STATUSES = ("parsing", "chunking", "embedding", "indexing")
+
 
 class InvalidQuestionError(ValueError):
     """The question is empty or too long. The message is shown to the user."""
@@ -132,8 +135,11 @@ class RagService:
         )
         job = None
         if needs_ingest:
-            attempts = max_attempts or self.settings.job_max_attempts
-            job = self.jobs.enqueue("ingest", record.id, record.version_id, attempts)
+            # A version gets one ingest job at a time; a repeated upload reuses it.
+            job = self.jobs.active_for_version(record.version_id)
+            if job is None:
+                attempts = max_attempts or self.settings.job_max_attempts
+                job = self.jobs.enqueue("ingest", record.id, record.version_id, attempts)
         return Submission(record=record, created=created, job=job)
 
     # Ingests one uploaded file now (scripts, the Streamlit page, tests): submits it, then runs
@@ -220,6 +226,13 @@ class RagService:
         record = self.registry.get_version(job.document_version_id)
         if record is None or record.deleted_at is not None:
             return 0, {}  # deleted meanwhile: nothing left to do
+        if record.status in INTERRUPTED_STATUSES:
+            # A worker died mid-stage (its lease ran out). Recording that attempt as failed is
+            # an allowed status change, and lets this attempt start again from parsing; the
+            # version's leftover chunks are removed before its chunks are written again.
+            self.registry.update_status(
+                record.version_id, "failed", "the worker stopped mid-ingestion; retried"
+            )
         outcome = (0, {})
         if record.status != "ready":
             outcome = ingest_version(
