@@ -7,6 +7,7 @@ authors = [{ name = "Mayur Dongre" }]
 requires-python = ">=3.12"
 dependencies = [
     "pydantic-settings>=2.16.4",
+    "pymupdf>=2.2",
 ]
 
 [build-system]

@@ -2,7 +2,7 @@
 
 A living overview of how RAGOps fits together. It describes the target design and marks what exists today. The reasons behind each major choice are in the [ADRs](adr/README.md).
 
-> **Built so far (Phase 0):** the project scaffold, typed configuration (`src/ragops/config.py`) and CI. Everything else on this page is planned, and the phase that builds it is named.
+> **Built so far (Phase 0):** the project scaffold, typed configuration (`src/ragops/config.py`), CI, and the evaluation data: a public corpus manifest, a seed golden set and their loaders (`src/ragops/evaluation/`). Everything else on this page is planned, and the phase that builds it is named.
 
 ## 1. What RAGOps does
 
@@ -174,6 +174,11 @@ sequenceDiagram
 
 **Configuration** (built). One `Settings` class in `src/ragops/config.py` reads `RAGOPS_*` environment variables and `.env`. It holds model codes, embedding dimensions, chunking, input limits, cost caps, prices and paths, and rejects invalid values at startup. Every setting is documented in `.env.example`.
 
+**Evaluation data** (built). The documents the system is tested on, and the questions with known answers:
+- `eval/corpus_manifest.csv` lists the public PDFs (source URL, license, page count, SHA-256). The PDFs themselves live outside git; `scripts/fetch_corpus.py` downloads them and verifies every hash.
+- `eval/datasets/golden_v0.jsonl` holds the golden items. Each has a question, a reference answer, a type (factoid, table, multi-page, unanswerable and so on) and evidence as file + page + exact quote. Relevance is defined by page, not by chunk, so the set stays valid when chunking changes. `scripts/verify_golden_evidence.py` checks every quote against its page.
+- `src/ragops/evaluation/corpus.py` and `golden.py` load and validate both files with pydantic. For example, an unanswerable item must have no evidence, and a multi-page item needs at least two pages.
+
 **Wiring.** Dependencies are constructor arguments:
 - `RagService(settings, embed_documents, embed_query, generate_json, vector_index, registry, file_store)`
 - `build_service(settings)` creates the real implementations; tests pass fakes
@@ -248,18 +253,26 @@ Built today:
 RAGOps/
 ├── .github/workflows/ci.yml   # lint, format check, offline tests
 ├── docs/                      # this file and the ADRs
+├── eval/
+│   ├── corpus_manifest.csv    # public test documents: source, license, hash
+│   └── datasets/golden_v0.jsonl
+├── scripts/
+│   ├── fetch_corpus.py        # download the corpus and verify hashes
+│   └── verify_golden_evidence.py
 ├── src/ragops/
 │   ├── __init__.py
-│   └── config.py              # Settings
+│   ├── config.py              # Settings
+│   └── evaluation/            # corpus manifest and golden set loaders
 ├── tests/
-│   └── test_config.py
+│   ├── test_config.py
+│   └── test_evaluation_data.py
 ├── .env.example               # every setting, documented
 ├── pyproject.toml             # dependencies, ruff and pytest config
 └── uv.lock                    # exact versions of every package
 ```
 
 Each phase adds only what it builds. Planned modules:
-- **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (golden, retrieval_metrics). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, eval_retrieval).
+- **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/retrieval_metrics.py`. Also `app/streamlit_app.py` and `scripts/` (ingest_folder, eval_retrieval).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
 - **P3:** `retrieval/` keyword, fusion, rerank, query_transform and context; `storage/embedding_cache.py`.
 - **P4:** `db/` with Alembic `migrations/`, `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.

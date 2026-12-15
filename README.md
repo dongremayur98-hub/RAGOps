@@ -2,7 +2,7 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: Phase 0 (foundation) in progress.** The project scaffold, typed configuration, CI and architecture docs are in place. There is no RAG functionality yet.
+> **Status: Phase 0 (foundation) in progress.** The project scaffold, typed configuration, CI, architecture docs and a seed evaluation set (public corpus + golden questions) are in place. There is no RAG functionality yet.
 
 ## What it does
 
@@ -66,7 +66,7 @@ Each phase ends with working software, passing tests and measured results. There
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI and docs done) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | In progress (scaffold, config, CI, docs and seed golden set done; Gemini smoke test waits for an API key) |
 | 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | — |
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | — |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | — |
@@ -95,6 +95,17 @@ uv run ruff check . && uv run ruff format --check .
 Every setting is documented in [.env.example](.env.example). An invalid or misspelled setting stops the app at startup with a message naming the problem.
 
 > While RAGOps runs on Gemini's free tier, upload **public documents only**: Google may use free-tier inputs to improve its products.
+
+### Evaluation corpus and golden set
+
+The test corpus is 16 public-domain U.S. government PDFs (HR, Legal and Finance). The PDFs are not stored in git. [eval/corpus_manifest.csv](eval/corpus_manifest.csv) lists each file's source URL, license, page count and SHA-256 hash, so anyone can rebuild the same corpus:
+
+```bash
+uv run python scripts/fetch_corpus.py            # download into ~/RAGOps-corpus and verify every hash
+uv run python scripts/verify_golden_evidence.py  # check every golden quote is on the page it cites
+```
+
+[eval/datasets/golden_v0.jsonl](eval/datasets/golden_v0.jsonl) is the seed golden set: 22 questions with reference answers and evidence (file, page and an exact quote), including questions the corpus cannot answer. Evidence is recorded per page, not per chunk, so the set stays valid when chunking changes.
 
 ## License
 
