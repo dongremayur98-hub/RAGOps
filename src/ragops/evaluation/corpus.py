@@ -6,7 +6,6 @@ same corpus and prove it is unchanged.
 """
 
 import csv
-import hashlib
 from pathlib import Path
 from typing import Literal
 
@@ -63,12 +62,3 @@ def load_manifest(path: Path) -> list[CorpusEntry]:
             seen_files.add(entry.file)
             entries.append(entry)
     return entries
-
-
-# Computes a file's SHA-256 fingerprint, reading in blocks so large PDFs don't fill memory.
-def file_sha256(path: Path) -> str:
-    digest = hashlib.sha256()
-    with open(path, "rb") as opened_file:
-        for block in iter(lambda: opened_file.read(1024 * 1024), b""):
-            digest.update(block)
-    return digest.hexdigest()

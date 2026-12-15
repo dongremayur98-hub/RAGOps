@@ -8,7 +8,7 @@ RAGOps is an enterprise RAG platform. Users upload documents and ask questions. 
 
 It is also a learning project. The owner is a Python learner on the way to becoming an AI engineer. So explain the architecture before building each major component, and teach what the code does.
 
-**Status:** Phase 0 in progress. M0.1 (scaffold, `Settings`, CI) and M0.3 (architecture docs and ADRs) are done. M0.2 (Gemini smoke test) waits for the key. M0.4 (public corpus + seed golden set) is in review; its 22 drafted questions stay `reviewed: false` until the owner checks each one.
+**Status:** Phase 0: M0.1, M0.3 and M0.4 are merged. M0.2 (Gemini smoke test) waits for the key; its work so far is on the local branch `phase-0/m0.2-gemini-check`. The 22 golden questions stay `reviewed: false` until the owner checks each one. Tag `phase-0` once both are done. Phase 1 started early, by the owner's choice, with milestones that need no key: M1.1 (PDF validation, parsing, cleaning) is in review.
 
 **Architecture and decisions:** [docs/architecture.md](docs/architecture.md) and [docs/adr/](docs/adr/README.md) are the source of truth. Read them before building a component. A changed decision gets a new ADR; don't silently diverge from one.
 

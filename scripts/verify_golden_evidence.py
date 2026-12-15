@@ -15,10 +15,10 @@ import sys
 import unicodedata
 from pathlib import Path
 
-import pymupdf  # shortcut: reads PDFs directly; switch to ragops' own PDF parser once M1.1 adds it
-
 from ragops.evaluation.corpus import load_manifest
 from ragops.evaluation.golden import load_golden_items
+from ragops.ingestion.cleaning import clean_text
+from ragops.ingestion.pdf_parser import parse_pdf
 
 DEFAULT_DATASET = Path("eval/datasets/golden_v0.jsonl")
 DEFAULT_MANIFEST = Path("eval/corpus_manifest.csv")
@@ -50,7 +50,7 @@ def main() -> int:
     for entry in load_manifest(arguments.manifest):
         known_files.add(entry.file)
 
-    page_text_cache = {}
+    parsed_files = {}  # each PDF is parsed once, however many quotes cite it
     checked = 0
     problems = 0
     for item in items:
@@ -60,15 +60,16 @@ def main() -> int:
                 print(f"  {item.id}: {evidence.file} is not in the manifest")
                 problems += 1
                 continue
-            key = (evidence.file, evidence.page)
-            if key not in page_text_cache:
-                document = pymupdf.open(arguments.corpus_dir / evidence.file)
-                if evidence.page > document.page_count:
-                    print(f"  {item.id}: {evidence.file} has only {document.page_count} pages")
-                    problems += 1
-                    continue
-                page_text_cache[key] = normalize(document[evidence.page - 1].get_text())
-            if normalize(evidence.quote) not in page_text_cache[key]:
+            if evidence.file not in parsed_files:
+                parsed_files[evidence.file] = parse_pdf(arguments.corpus_dir / evidence.file)
+            pages = parsed_files[evidence.file].pages
+            if evidence.page > len(pages):
+                print(f"  {item.id}: {evidence.file} has only {len(pages)} pages")
+                problems += 1
+                continue
+            # Checked against cleaned text, which is what chunks will contain.
+            page_text = normalize(clean_text(pages[evidence.page - 1].text))
+            if normalize(evidence.quote) not in page_text:
                 print(f"  {item.id}: quote not found on {evidence.file} page {evidence.page}")
                 problems += 1
 

@@ -15,7 +15,8 @@ import sys
 import urllib.request
 from pathlib import Path
 
-from ragops.evaluation.corpus import CorpusEntry, file_sha256, load_manifest
+from ragops.evaluation.corpus import CorpusEntry, load_manifest
+from ragops.ingestion.validation import file_sha256
 
 DEFAULT_MANIFEST = Path("eval/corpus_manifest.csv")
 DEFAULT_CORPUS_DIR = Path.home() / "RAGOps-corpus"

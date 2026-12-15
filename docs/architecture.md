@@ -97,11 +97,11 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 | # | Stage | What happens | Phase |
 |---|---|---|---|
 | 1 | Upload | Receive the bytes; reject anything over `MAX_UPLOAD_MB` before reading it all | P1 |
-| 2 | Validate | `%PDF-` magic bytes; extension and MIME type agree; opens in PyMuPDF; not encrypted; at most `MAX_PAGES`; compute sha256 | P1 |
+| 2 | Validate | `.pdf` extension; `%PDF-` magic bytes; opens in PyMuPDF without a password (owner-password-only PDFs are readable and accepted); 1 to `MAX_PAGES` pages; compute sha256. No MIME check: browsers derive it from the extension | P1 (built) |
 | 3 | Register and dedup | An existing sha256 returns the existing record; otherwise create a record (`uploaded`) and store the original. A UNIQUE constraint makes concurrent uploads safe | P1 |
-| 4 | Parse | Text per page with 1-based page numbers, plus title and author. Pages with too little text are flagged `needs_ocr` (handled in P6) | P1 |
+| 4 | Parse | Text per page with 1-based page numbers, plus the metadata title. A page that fails to read keeps its place with empty text and an error note. Pages with too little text are flagged `needs_ocr` (handled in P6) | P1 (built) |
 | 5 | Metadata | Title, page count, parser name and version. Section headings in P3; tenant and department in P4/P5 | P1 |
-| 6 | Clean | Unicode NFKC, rejoin hyphenated line breaks, collapse whitespace, strip NUL characters. Never silently drops a page. Repeated headers and footers removed in P3 | P1 |
+| 6 | Clean | Unicode NFKC, control characters (including NUL) removed, whitespace collapsed inside lines, words split across lines rejoined (only between two lowercase letters, so `12-month` keeps its hyphen), at most one blank line in a row. Never silently drops a page. Repeated headers and footers removed in P3 | P1 (built) |
 | 7 | Chunk | **Chunks never cross a page**, so page citations are exact. Start at 512 tokens with 64 overlap. Ids are `{doc_id}:{page}:{n}`. Document and page metadata is copied to every chunk | P1, tuned in P3 |
 | 8 | Embed | `title: {title} \| text: {chunk}`, **one `types.Content` per chunk**, 768 dimensions, batched and throttled, retries on 429/5xx, and an **assertion that vectors == chunks** | P1 |
 | 9 | Store vectors | Upsert into the collection `chunks__{model}__{dim}__{chunker}` | P1 (Chroma), P4 (pgvector) |
