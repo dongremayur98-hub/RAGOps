@@ -1,0 +1,12 @@
+# Multi-query: one LLM call writes 3 phrasings; each is searched (3 more query embeddings) and fused with RRF.
+# Compare with baseline-vector.toml. Costs one LLM call per item (max_llm_calls_per_day).
+name = "multi-query"
+description = "Multi-query: one LLM call writes 3 phrasings; each is searched (3 more query embeddings) and fused with RRF."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+query_transform = "multi_query"

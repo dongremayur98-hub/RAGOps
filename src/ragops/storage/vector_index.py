@@ -88,6 +88,10 @@ class VectorIndex:
     # golden-set candidates. ~2,000 chunks of text fit easily in memory.
     def all_chunks(self) -> list[Chunk]:
         found = self.collection.get(include=["documents", "metadatas"])
+        return self._chunks_from(found)
+
+    # Turns a Chroma get() result into Chunk objects.
+    def _chunks_from(self, found) -> list[Chunk]:
         chunks = []
         for chunk_id, text, metadata in zip(
             found["ids"], found["documents"], found["metadatas"], strict=True
@@ -104,6 +108,14 @@ class VectorIndex:
                 )
             )
         return chunks
+
+    # The chunks with these ids (text and metadata, no vectors), in no particular order.
+    # Unknown ids are skipped. Context expansion uses it to fetch neighbors.
+    def get_chunks(self, chunk_ids: list[str]) -> list[Chunk]:
+        if not chunk_ids:
+            return []
+        found = self.collection.get(ids=list(chunk_ids), include=["documents", "metadatas"])
+        return self._chunks_from(found)
 
     # Returns the top_k chunks most similar to the query vector, most similar first.
     # document_ids, when given, limits the search to those documents; chunk_ids to those

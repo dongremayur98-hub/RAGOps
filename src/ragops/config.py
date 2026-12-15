@@ -84,6 +84,17 @@ class Settings(BaseSettings):
     rerank_candidates: int = Field(default=30, gt=0)
     rerank_timeout_seconds: float = Field(default=10.0, gt=0)
     cohere_api_key: SecretStr | None = None
+    # Query side (M3.4). A follow-up ("and for part-time staff?") is rewritten into a
+    # standalone question when there are earlier questions: one LLM call, only then.
+    follow_up_rewriting: bool = True
+    # "rewrite": one LLM call turns the question into a search query. "multi_query": one LLM
+    # call writes multi_query_count other phrasings, each searched (one query embedding
+    # each) and fused with RRF. Off until an evaluation run shows a gain.
+    query_transform: Literal["none", "rewrite", "multi_query"] = "none"
+    multi_query_count: int = Field(default=3, ge=1, le=5)
+    # "neighbors": each chunk sent to the LLM also holds the chunks before and after it on
+    # its page. Changes what the model sees, not what retrieval finds.
+    context_expansion: Literal["none", "neighbors"] = "none"
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)

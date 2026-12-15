@@ -69,6 +69,9 @@ class GoldenItem(BaseModel):
     reviewed: bool
     # "dev" for everyday tuning, "test" for end-of-phase decisions; None in golden_v0.
     split: Literal["dev", "test"] | None = None
+    # The conversation's earlier questions, oldest first (M3.4). Required for "follow-up"
+    # items, which only make sense after them; empty for every other item.
+    history: list[str] = Field(default_factory=list)
 
     # Keeps the ground truth consistent: what an item claims must match what it contains.
     @model_validator(mode="after")
@@ -89,6 +92,8 @@ class GoldenItem(BaseModel):
         for evidence in self.evidence:
             distinct_pages.add((evidence.file, evidence.page))
             distinct_files.add(evidence.file)
+        if self.type == "follow-up" and not self.history:
+            raise ValueError(f"{self.id}: 'follow-up' items need the earlier questions (history)")
         if self.type == "multi-page" and len(distinct_pages) < 2:
             raise ValueError(f"{self.id}: 'multi-page' needs evidence on at least 2 pages")
         if self.type == "multi-document" and len(distinct_files) < 2:

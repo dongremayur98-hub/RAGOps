@@ -1,0 +1,12 @@
+# Context expansion: each chunk sent to the model also holds its neighbors on the same page.
+# Retrieval is unchanged, so compare the answer metrics (context recall, judges) with
+# baseline-judged.toml. Per item: one query embedding, one answer call, two judge calls.
+name = "context-neighbors"
+description = "Neighbor expansion of the context sent to the model."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "judged"
+
+[settings]
+retrieval_strategy = "vector"
+context_expansion = "neighbors"

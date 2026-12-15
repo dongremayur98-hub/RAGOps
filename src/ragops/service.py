@@ -22,8 +22,15 @@ from ragops.ingestion.pipeline import ingest_file, settings_chunker_id
 from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, RetrievedChunk
 from ragops.providers.gemini import GeminiProvider, build_client
+from ragops.retrieval.context import expand_with_neighbors
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
 from ragops.retrieval.keyword import keyword_search
+from ragops.retrieval.query_transform import (
+    QUERY_TRANSFORM_PROMPT_VERSION,
+    alternative_queries,
+    search_query,
+    standalone_question,
+)
 from ragops.retrieval.rerank import CohereReranker, RerankError
 from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
 from ragops.storage.embedding_cache import EmbeddingCache
@@ -36,6 +43,9 @@ logger = logging.getLogger(__name__)
 # Control characters (NUL, escape, ...) have no place in a question; tabs and newlines are
 # whitespace and are collapsed instead.
 _CONTROL_CHARACTERS = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+
+# Earlier questions used to make a follow-up standalone: the last few are enough.
+MAX_HISTORY_QUESTIONS = 5
 
 
 class InvalidQuestionError(ValueError):
@@ -104,23 +114,44 @@ class RagService:
 
     # Answers a question from the indexed documents (or only those in document_ids), with
     # page citations, or abstains. One trace record is written per question.
-    def ask(self, question: str, document_ids: list[str] | None = None) -> Answer:
-        answer, _retrieved, _stage_seconds = self.ask_with_details(question, document_ids)
+    # history holds the chat's earlier questions, oldest first; a follow-up is rewritten into
+    # a standalone question before retrieval (follow_up_rewriting).
+    def ask(
+        self,
+        question: str,
+        document_ids: list[str] | None = None,
+        history: list[str] | None = None,
+    ) -> Answer:
+        answer, _retrieved, _stage_seconds = self.ask_with_details(question, document_ids, history)
         return answer
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.
     def ask_with_details(
-        self, question: str, document_ids: list[str] | None = None
+        self,
+        question: str,
+        document_ids: list[str] | None = None,
+        history: list[str] | None = None,
     ) -> tuple[Answer, list[RetrievedChunk], dict[str, float]]:
         question = self._clean_question(question)
         trace_id = uuid.uuid4().hex
         token = trace_id_var.set(trace_id)
         try:
-            retrieved, stage_seconds = self.retrieve(question, document_ids)
+            stage_seconds = {}
+            asked = question
+            if history:
+                question = self._standalone(question, history, stage_seconds)
+            retrieved, retrieve_seconds = self.retrieve(question, document_ids)
+            stage_seconds.update(retrieve_seconds)
+
+            context = retrieved
+            if self.settings.context_expansion == "neighbors":
+                started = time.perf_counter()
+                context = expand_with_neighbors(retrieved, self.vector_index.get_chunks)
+                stage_seconds["expand_context"] = time.perf_counter() - started
 
             started = time.perf_counter()
-            answer = answer_question(question, retrieved, self.settings, self.generate_json)
+            answer = answer_question(question, context, self.settings, self.generate_json)
             stage_seconds["answer"] = time.perf_counter() - started
 
             answer = _with_trace_id(answer, trace_id)
@@ -128,6 +159,7 @@ class RagService:
                 _trace_record(
                     trace_id,
                     question,
+                    question != asked,
                     document_ids,
                     retrieved,
                     answer,
@@ -153,29 +185,93 @@ class RagService:
     # to the question, whatever the strategy, so the abstention gate and the score shown to
     # users keep one meaning. That is why bm25 also embeds the question. With a reranker,
     # rerank_candidates chunks are found first and the reranker picks the best of them.
+    # history (earlier questions) makes a follow-up standalone first; query_transform may
+    # search a rewritten query or several phrasings (fused with RRF).
     def retrieve(
-        self, question: str, document_ids: list[str] | None = None
+        self,
+        question: str,
+        document_ids: list[str] | None = None,
+        history: list[str] | None = None,
     ) -> tuple[list[RetrievedChunk], dict[str, float]]:
         settings = self.settings
-        strategy = settings.retrieval_strategy
         reranking = self.rerank is not None
         keep = settings.rerank_candidates if reranking else settings.retrieval_top_k
         stage_seconds = {}
+        if history:
+            question = self._standalone(question, history, stage_seconds)
         started = time.perf_counter()
         query_vector = self.embed_query(question)
-        stage_seconds["embed_query"] = time.perf_counter() - started
+        _add_seconds(stage_seconds, "embed_query", started)
 
-        if strategy == "vector":
+        searches = self._searches(question, query_vector, stage_seconds)
+        only_the_question = len(searches) == 1 and searches[0][0] == question
+        if settings.retrieval_strategy == "vector" and only_the_question:
             started = time.perf_counter()
             retrieved = self.vector_index.search(query_vector, keep, document_ids)
-            stage_seconds["vector_search"] = time.perf_counter() - started
+            _add_seconds(stage_seconds, "vector_search", started)
         else:
-            ranked = self._fused_ranking(question, query_vector, document_ids, stage_seconds)
+            rankings = []
+            for text, vector in searches:
+                rankings.append(self._ranking(text, vector, document_ids, keep, stage_seconds))
+            if len(rankings) == 1:
+                ranked = rankings[0]
+            else:
+                id_lists = [[chunk_id for chunk_id, _score in ranking] for ranking in rankings]
+                ranked = reciprocal_rank_fusion(id_lists, settings.rrf_k)
             retrieved = self._lookup(query_vector, ranked[:keep], stage_seconds)
 
         if reranking:
             retrieved = self._reranked(question, retrieved, stage_seconds)
         return retrieved[: settings.retrieval_top_k], stage_seconds
+
+    # Rewrites a follow-up into a standalone question from the last few earlier questions,
+    # when follow_up_rewriting is on.
+    def _standalone(self, question, history, stage_seconds) -> str:
+        if not self.settings.follow_up_rewriting:
+            return question
+        started = time.perf_counter()
+        earlier = [self._clean_question(text) for text in history[-MAX_HISTORY_QUESTIONS:]]
+        rewritten = standalone_question(
+            question, earlier, self.generate_json, self.settings.max_question_chars
+        )
+        stage_seconds["rewrite_follow_up"] = time.perf_counter() - started
+        return rewritten
+
+    # What to search, each with its query vector: the question itself, a rewritten query, or
+    # the question plus other phrasings (query_transform).
+    def _searches(self, question, query_vector, stage_seconds) -> list[tuple[str, list[float]]]:
+        settings = self.settings
+        if settings.query_transform == "none":
+            return [(question, query_vector)]
+        started = time.perf_counter()
+        if settings.query_transform == "rewrite":
+            texts = [search_query(question, self.generate_json, settings.max_question_chars)]
+        else:
+            texts = [question] + alternative_queries(
+                question,
+                settings.multi_query_count,
+                self.generate_json,
+                settings.max_question_chars,
+            )
+        stage_seconds["transform_query"] = time.perf_counter() - started
+        searches = []
+        for text in texts:
+            if text == question:
+                searches.append((text, query_vector))
+                continue
+            started = time.perf_counter()
+            searches.append((text, self.embed_query(text)))
+            _add_seconds(stage_seconds, "embed_query", started)
+        return searches
+
+    # The chunk ids one search finds with the configured strategy, best first, with scores.
+    def _ranking(self, text, vector, document_ids, keep, stage_seconds):
+        if self.settings.retrieval_strategy == "vector":
+            started = time.perf_counter()
+            found = self.vector_index.search(vector, keep, document_ids)
+            _add_seconds(stage_seconds, "vector_search", started)
+            return [(chunk.chunk_id, chunk.similarity) for chunk in found]
+        return self._fused_ranking(text, vector, document_ids, stage_seconds)
 
     # The chunk ids of a keyword or hybrid search, best first, with their scores.
     def _fused_ranking(self, question, query_vector, document_ids, stage_seconds):
@@ -186,7 +282,7 @@ class RagService:
             if document_ids is None or chunk.document_id in document_ids:
                 allowed_chunks.append(chunk)
         keyword_scored = keyword_search(allowed_chunks, question, settings.fusion_candidates)
-        stage_seconds["keyword_search"] = time.perf_counter() - started
+        _add_seconds(stage_seconds, "keyword_search", started)
         if settings.retrieval_strategy == "bm25":
             return keyword_scored
 
@@ -194,7 +290,7 @@ class RagService:
         vector_found = self.vector_index.search(
             query_vector, settings.fusion_candidates, document_ids
         )
-        stage_seconds["vector_search"] = time.perf_counter() - started
+        _add_seconds(stage_seconds, "vector_search", started)
         vector_scored = []
         for chunk in vector_found:
             vector_scored.append((chunk.chunk_id, chunk.similarity))
@@ -245,6 +341,12 @@ class RagService:
         return cleaned
 
 
+# Adds the seconds since started to a stage, so a stage run several times (multi-query)
+# reports its total.
+def _add_seconds(stage_seconds: dict[str, float], stage: str, started: float) -> None:
+    stage_seconds[stage] = stage_seconds.get(stage, 0.0) + time.perf_counter() - started
+
+
 # Returns a copy of the answer carrying its trace id (Answer is frozen).
 def _with_trace_id(answer: Answer, trace_id: str) -> Answer:
     return replace(answer, trace_id=trace_id)
@@ -252,7 +354,9 @@ def _with_trace_id(answer: Answer, trace_id: str) -> Answer:
 
 # The trace record of one question: ids, scores, timings, tokens and cost. It never holds
 # the question or document text: the question is kept only as a hash and a length.
-def _trace_record(trace_id, question, document_ids, retrieved, answer, stage_seconds, settings):
+def _trace_record(
+    trace_id, question, question_rewritten, document_ids, retrieved, answer, stage_seconds, settings
+):
     retrieved_entries = []
     for chunk in retrieved:
         retrieved_entries.append(
@@ -264,8 +368,12 @@ def _trace_record(trace_id, question, document_ids, retrieved, answer, stage_sec
         "question_sha256": hashlib.sha256(question.encode()).hexdigest(),
         "question_length": len(question),
         "document_filter": document_ids,
+        "question_rewritten": question_rewritten,
         "retrieval_strategy": settings.retrieval_strategy,
         "reranker": settings.reranker,
+        "query_transform": settings.query_transform,
+        "query_prompt_version": QUERY_TRANSFORM_PROMPT_VERSION,
+        "context_expansion": settings.context_expansion,
         "retrieved": retrieved_entries,
         "answer_found": answer.answer_found,
         "abstain_reason": answer.abstain_reason,

@@ -125,13 +125,15 @@ def main() -> None:
 
     show_sidebar(service)
 
-    # History is shown, but each question is answered on its own (no follow-up memory yet).
+    # Earlier questions go with each new one, so a follow-up ("and for part-time staff?") is
+    # rewritten into a standalone question before retrieval (M3.4).
     history = st.session_state.setdefault("history", [])
     question = st.chat_input("Ask a question about your documents")
     error_message = None
     if question is not None:
+        earlier_questions = [past_question for past_question, _answer in history]
         try:
-            history.append((question, service.ask(question)))
+            history.append((question, service.ask(question, history=earlier_questions)))
         except Exception as error:
             logger.error("ask failed: %s", type(error).__name__)
             error_message = friendly_error(error)

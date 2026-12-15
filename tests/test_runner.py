@@ -216,11 +216,11 @@ def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tm
     real_retrieve = indexed_service.retrieve
     questions = []
 
-    def capped_retrieve(question, document_ids=None):
+    def capped_retrieve(question, document_ids=None, history=None):
         questions.append(question)
         if len(questions) == 2:
             raise CallCapExceededError("daily cap reached")
-        return real_retrieve(question, document_ids)
+        return real_retrieve(question, document_ids, history)
 
     indexed_service.retrieve = capped_retrieve
     stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
