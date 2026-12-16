@@ -102,3 +102,26 @@ def test_delete_leaves_no_chunks_file_or_row_and_is_never_cited_again(service, m
 def test_deleting_an_unknown_document_raises(service):
     with pytest.raises(DocumentNotFoundError):
         service.delete_document("00000000-0000-4000-8000-000000000000")
+
+
+# Neighbor expansion: with a window of 1 the chunks beside the hit join the prompt candidates.
+# (Tested on _add_neighbors: ask() collapses newlines in a question, so a multi-line chunk's
+# text can't be asked verbatim with the fake embedder.)
+def test_neighbor_window_adds_the_chunks_beside_the_hit(fake_service, make_pdf):
+    long_page = "\n".join(f"Line {number} of the long policy page." for number in range(40))
+    fake_service.settings = fake_service.settings.model_copy(
+        update={"chunk_size_tokens": 64, "chunk_overlap_tokens": 0, "context_neighbor_window": 1}
+    )
+    fake_service.ingest(make_pdf([long_page]), "long.pdf")
+    chunks_by_index = {}
+    for chunk in fake_service.vector_index.all_chunks():
+        chunks_by_index[chunk.chunk_index] = chunk
+    assert len(chunks_by_index) >= 3
+    middle = chunks_by_index[1]
+    hit = fake_service.vector_index.search(
+        fake_service.embed_query(middle.text), 1, chunk_ids=[middle.id]
+    )
+
+    candidates = fake_service._add_neighbors(middle.text, hit)
+
+    assert [chunk.chunk_index for chunk in candidates] == [1, 0, 2]

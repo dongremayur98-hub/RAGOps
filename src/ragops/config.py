@@ -74,6 +74,12 @@ class Settings(BaseSettings):
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
+    # Context building (M3.4). Neighbors: also send this many chunks before and after each hit
+    # on the same page (0 = only the hits). Near-duplicates: drop a chunk sharing at least
+    # this fraction of its words with a kept one (1.0 = only exact copies). Both stay off
+    # until an evaluation run shows they help.
+    context_neighbor_window: int = Field(default=0, ge=0, le=3)
+    near_duplicate_similarity: float = Field(default=1.0, gt=0, le=1)
     max_context_tokens: int = Field(default=6000, gt=0)  # sources sent to the LLM, estimated
     # Includes thinking tokens, so it also caps what thinking can cost.
     generation_max_output_tokens: int = Field(default=1024, gt=0)

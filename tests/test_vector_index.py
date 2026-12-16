@@ -173,3 +173,12 @@ def test_all_chunks_returns_every_chunk_with_text_and_metadata(index):
 
 def test_all_chunks_of_an_empty_collection_is_empty(index):
     assert index.all_chunks() == []
+
+
+# Neighbor expansion asks for ids that may not exist (the page's last chunk has no next one).
+def test_search_ignores_chunk_ids_the_index_does_not_hold(index):
+    index.upsert([make_chunk("doc-a", 0)], [[1.0, 0.0, 0.0]])
+
+    results = index.search([1.0, 0.0, 0.0], top_k=5, chunk_ids=["doc-a:1:0", "doc-a:9:9"])
+
+    assert [result.chunk_id for result in results] == ["doc-a:1:0"]

@@ -38,11 +38,23 @@ class ModelAnswer(BaseModel):
     sentences: list[ModelSentence]
 
 
-# Picks the chunks to send: duplicates (the same text twice) are dropped, the ranking order
-# is kept, and chunks are added until the estimated token budget is used. The first chunk is
-# always kept, so a question with any source gets at least one.
+# How much two texts share, from 0 to 1: the shared words divided by all the words used.
+def _word_overlap(first_text: str, second_text: str) -> float:
+    first_words = set(first_text.lower().split())
+    second_words = set(second_text.lower().split())
+    if not first_words or not second_words:
+        return 0.0
+    return len(first_words & second_words) / len(first_words | second_words)
+
+
+# Picks the chunks to send: duplicates are dropped (the same text twice, or, when
+# near_duplicate_similarity is below 1, a text sharing that much of its words with a kept
+# chunk), the ranking order is kept, and chunks are added until the estimated token budget is
+# used. The first chunk is always kept, so a question with any source gets at least one.
 def select_context(
-    retrieved: list[RetrievedChunk], max_context_tokens: int
+    retrieved: list[RetrievedChunk],
+    max_context_tokens: int,
+    near_duplicate_similarity: float = 1.0,
 ) -> list[RetrievedChunk]:
     selected = []
     seen_texts = set()
@@ -50,6 +62,11 @@ def select_context(
     for chunk in retrieved:
         normalized_text = chunk.text.strip()
         if normalized_text in seen_texts:
+            continue
+        if near_duplicate_similarity < 1.0 and any(
+            _word_overlap(normalized_text, kept.text) >= near_duplicate_similarity
+            for kept in selected
+        ):
             continue
         estimated_tokens = math.ceil(len(chunk.text) / CHARACTERS_PER_TOKEN_ESTIMATE)
         if selected and used_tokens + estimated_tokens > max_context_tokens:
@@ -75,12 +92,15 @@ def _abstain(reason: str, sources: list[RetrievedChunk], **usage) -> Answer:
 
 
 # Answers one question from the retrieved chunks (best ranked first). generate_json is the
-# Gemini provider's method, or a FakeLLM's in tests.
+# Gemini provider's method, or a FakeLLM's in tests. The abstention gate looks only at the
+# retrieved chunks; context_candidates (the hits plus their neighbors) are what the prompt is
+# built from, so adding neighbors can never lift a weak question over the gate.
 def answer_question(
     question: str,
     retrieved: list[RetrievedChunk],
     settings: Settings,
     generate_json: Callable,
+    context_candidates: list[RetrievedChunk] | None = None,
 ) -> Answer:
     if not retrieved:
         return _abstain("no_sources", [])
@@ -88,7 +108,11 @@ def answer_question(
     if best_similarity < settings.min_similarity_to_answer:
         return _abstain("low_similarity", retrieved)
 
-    context = select_context(retrieved, settings.max_context_tokens)
+    context = select_context(
+        context_candidates or retrieved,
+        settings.max_context_tokens,
+        settings.near_duplicate_similarity,
+    )
     result = generate_json(
         build_answer_prompt(question, context), ModelAnswer, system_instruction=SYSTEM_INSTRUCTION
     )

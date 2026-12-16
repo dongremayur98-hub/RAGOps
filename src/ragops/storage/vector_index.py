@@ -107,7 +107,8 @@ class VectorIndex:
 
     # Returns the top_k chunks most similar to the query vector, most similar first.
     # document_ids, when given, limits the search to those documents; chunk_ids to those
-    # chunks (hybrid search uses it to get the similarity of chunks BM25 found).
+    # chunks (hybrid search uses it to get the similarity of chunks BM25 found); ids the index
+    # does not hold are ignored.
     def search(
         self,
         query_vector: list[float],
@@ -119,7 +120,13 @@ class VectorIndex:
         if chunk_total == 0:
             return []  # Chroma refuses to search an empty collection
         if chunk_ids is not None and not chunk_ids:
-            return []  # no chunks chosen
+            return []  # no chunks chosen; Chroma rejects an empty id list
+        if chunk_ids is not None:
+            # Chroma raises on an id it does not hold (a page's last chunk has no next
+            # neighbor; a chunk may be deleted in between), so keep only the ones it has.
+            chunk_ids = self.collection.get(ids=chunk_ids, include=[])["ids"]
+            if not chunk_ids:
+                return []  # none of them exist
         where = None
         if document_ids is not None:
             if not document_ids:

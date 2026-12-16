@@ -278,7 +278,7 @@ RAGOps/
 Each phase adds only what it builds. Planned modules:
 - **P1:** `models.py`, `logging_setup.py`, `service.py`, plus the packages `ingestion/` (validation, pdf_parser, cleaning, chunking, pipeline), `providers/gemini.py`, `storage/` (document_registry, file_store, vector_index), `retrieval/semantic.py`, `generation/` (prompts, answer, citations) and `evaluation/` (retrieval_metrics, runs). Also `app/streamlit_app.py` and `scripts/` (ingest_folder, ask, eval_retrieval, eval_answers).
 - **P2:** evaluation judges, runner, compare and labeling; `eval/configs/` and `eval/runs/`.
-- **P3:** `retrieval/` keyword and fusion (built in M3.2), rerank, query_transform and context; `storage/embedding_cache.py` (built in M3.1).
+- **P3:** `retrieval/` keyword and fusion (built in M3.2), context (neighbor expansion, built in M3.4), rerank and query_transform; `storage/embedding_cache.py` (built in M3.1).
 - **P4:** `db/` with Alembic `migrations/`, `storage/pg_vector_index.py`, `api/`, `worker.py`, DOCX and Markdown parsers.
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/` ocr, tables and figures; `multimodal/describe.py`.

@@ -22,6 +22,7 @@ from ragops.ingestion.pipeline import ingest_file
 from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import Answer, Chunk, DocumentRecord, IngestionResult, RetrievedChunk
 from ragops.providers.gemini import GeminiProvider, build_client
+from ragops.retrieval.context import expand_with_neighbors
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
 from ragops.retrieval.keyword import keyword_search
 from ragops.storage.document_registry import DocumentNotFoundError, DocumentRegistry
@@ -108,7 +109,10 @@ class RagService:
             retrieved, stage_seconds = self.retrieve(question, document_ids)
 
             started = time.perf_counter()
-            answer = answer_question(question, retrieved, self.settings, self.generate_json)
+            context_candidates = self._add_neighbors(question, retrieved)
+            answer = answer_question(
+                question, retrieved, self.settings, self.generate_json, context_candidates
+            )
             stage_seconds["answer"] = time.perf_counter() - started
 
             answer = _with_trace_id(answer, trace_id)
@@ -197,6 +201,22 @@ class RagService:
                 retrieved.append(found_by_id[chunk_id])
         stage_seconds["similarity_lookup"] = time.perf_counter() - started
         return retrieved, stage_seconds
+
+    # Adds each hit's same-page neighbors (settings.context_neighbor_window) for the prompt.
+    # Their similarity needs the question's vector; the embedding cache returns it with no API
+    # call, because retrieve embedded this exact question a moment ago.
+    def _add_neighbors(
+        self, question: str, retrieved: list[RetrievedChunk]
+    ) -> list[RetrievedChunk]:
+        window = self.settings.context_neighbor_window
+        if window == 0 or not retrieved:
+            return retrieved
+        query_vector = self.embed_query(question)
+
+        def fetch(chunk_ids):
+            return self.vector_index.search(query_vector, len(chunk_ids), chunk_ids=chunk_ids)
+
+        return expand_with_neighbors(retrieved, window, fetch)
 
     # Removes control characters and extra whitespace, then checks the length.
     def _clean_question(self, question: str) -> str:
