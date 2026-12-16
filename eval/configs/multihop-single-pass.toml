@@ -1,0 +1,12 @@
+# M7.1: the single-pass pipeline on the multi-hop and comparison subset, measured before any
+# agent exists. Per item: one query embedding, at most one answer call and two judge calls
+# (about 9 embeddings, 9 answer calls and 18 judge calls; judge verdicts are cached).
+# The agent (M7.4) is compared with this run.
+name = "multihop-single-pass"
+description = "Multi-hop and comparison subset: single-pass vector retrieval, answers and judges."
+dataset = "eval/datasets/golden_multihop_v1.jsonl"
+split = "all"
+mode = "judged"
+
+[settings]
+retrieval_strategy = "vector"

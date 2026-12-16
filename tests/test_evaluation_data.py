@@ -134,6 +134,27 @@ def test_multi_page_and_multi_document_need_enough_evidence():
     assert make_golden_item(type="multi-page", evidence=two_pages).type == "multi-page"
 
 
+# A comparison or multi-hop question rests on two facts at least (P7), possibly on one page.
+def test_comparison_and_multi_hop_need_two_quotes():
+    one_quote = [{"file": "hr/guide.pdf", "page": 3, "quote": "first part"}]
+    two_quotes = one_quote + [{"file": "hr/guide.pdf", "page": 3, "quote": "second part"}]
+    for question_type in ("comparison", "multi-hop"):
+        with pytest.raises(ValidationError):
+            make_golden_item(type=question_type, evidence=one_quote)
+        assert make_golden_item(type=question_type, evidence=two_quotes).type == question_type
+
+
+def test_committed_multihop_subset_meets_the_plan():
+    items = load_golden_items(Path("eval/datasets/golden_multihop_v1.jsonl"))
+
+    assert len(items) >= 8
+    assert {item.type for item in items} == {"comparison", "multi-hop"}
+    assert {item.department for item in items} == {"hr", "legal", "finance"}
+    for item in items:
+        assert item.split in ("dev", "test"), item.id
+        assert item.id.startswith("mh-"), item.id
+
+
 # Duplicate ids would make per-question results ambiguous.
 def test_load_golden_items_rejects_duplicate_ids(tmp_path):
     item_json = make_golden_item().model_dump_json()
