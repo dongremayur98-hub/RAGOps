@@ -214,6 +214,22 @@ class Settings(BaseSettings):
     # Security numbers and IP addresses masked (redaction.py). Names and other text stay, so
     # it is off by default and must stay off for private documents.
     trace_masked_questions: bool = False
+    # Langfuse Cloud tracing (M8.2, ADR-0021). Set both keys to turn it on; with neither,
+    # nothing is sent anywhere. What is sent: ids, timings, tokens, cost, scores (no text).
+    langfuse_public_key: str | None = None
+    langfuse_secret_key: SecretStr | None = None
+    langfuse_base_url: str = "https://cloud.langfuse.com"
+    # Lowercase letters, digits, "-" and "_", not starting with "langfuse" (Langfuse's rule).
+    langfuse_environment: str = Field(default="default", pattern=r"^[a-z0-9_-]+$")
+
+    # One Langfuse key alone cannot sign in, so it is a typo; fail at startup.
+    @model_validator(mode="after")
+    def check_langfuse_keys_come_together(self):
+        if (self.langfuse_public_key is None) != (self.langfuse_secret_key is None):
+            raise ValueError("langfuse_public_key and langfuse_secret_key must be set together")
+        if self.langfuse_environment.startswith("langfuse"):
+            raise ValueError("langfuse_environment must not start with 'langfuse'")
+        return self
 
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")

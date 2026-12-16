@@ -11,6 +11,8 @@ from contextvars import ContextVar
 from datetime import UTC, datetime
 from pathlib import Path
 
+logger = logging.getLogger(__name__)
+
 # The trace id of the question being answered. A ContextVar keeps it separate per thread,
 # so two Streamlit sessions answering at once never mix their ids.
 trace_id_var: ContextVar[str] = ContextVar("trace_id", default="-")
@@ -54,11 +56,18 @@ def _utc_now() -> datetime:
 
 
 class TraceWriter:
-    """Appends one JSON line per question to <folder>/<UTC date>.jsonl."""
+    """Appends one JSON line per question to <folder>/<UTC date>.jsonl, then hands the record
+    to each exporter (Langfuse, M8.2)."""
 
-    def __init__(self, folder: Path, now: Callable[[], datetime] = _utc_now):
+    def __init__(
+        self,
+        folder: Path,
+        now: Callable[[], datetime] = _utc_now,
+        exporters: list[Callable[[dict], None]] | None = None,
+    ):
         self.folder = folder
         self.now = now
+        self.exporters = exporters or []
 
     # Writes one trace record. The caller decides what goes in; it must hold no document
     # text, no full question and no secrets.
@@ -67,3 +76,12 @@ class TraceWriter:
         path = self.folder / f"{self.now().date().isoformat()}.jsonl"
         with open(path, "a", encoding="utf-8") as trace_file:
             trace_file.write(json.dumps(record) + "\n")
+        # The local record is the source of truth. A tracing outage must never fail an answer,
+        # so an exporter's error is logged (its class only) and the next exporter still runs.
+        for export in self.exporters:
+            try:
+                export(record)
+            except Exception as error:
+                logger.warning(
+                    "trace export failed", extra={"fields": {"error": type(error).__name__}}
+                )
