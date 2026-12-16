@@ -42,6 +42,12 @@ ANSWER_AFFECTING_SETTINGS = (
     "agent_max_sub_questions",
     "agent_max_rewrites",
     "agent_max_tool_calls",
+    "agent_max_llm_calls",
+    "agent_max_tokens",
+    "agent_max_cost_usd",
+    "agent_timeout_seconds",
+    "agent_recursion_limit",
+    "agent_clarification",
     "min_similarity_to_answer",
     "max_context_tokens",
 )

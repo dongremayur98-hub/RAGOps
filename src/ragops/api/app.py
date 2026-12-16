@@ -414,10 +414,11 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         service.rate_answer(access, body.trace_id, body.rating)
         return FeedbackOut(trace_id=body.trace_id, rating=body.rating)
 
-    # Today's estimated spend, from the local usage ledger.
+    # Today's estimated spend of the caller's own tenant, from the local usage ledger (never
+    # the whole system's, which would show how busy other tenants are).
     @app.get("/usage/today", response_model=UsageOut)
     def usage_today(access: ViewerAccess):
-        return UsageOut(spent_today_usd=service.usage_ledger.spent_today_usd())
+        return UsageOut(spent_today_usd=service.usage_ledger.spent_today_usd(access.tenant_id))
 
     @app.get("/conversations", response_model=list[ConversationOut])
     def list_conversations(access: ViewerAccess):

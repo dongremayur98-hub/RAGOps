@@ -273,3 +273,76 @@ def test_server_listens_on_localhost_only():
     config = tomllib.loads(config_path.read_text())
 
     assert config["server"]["address"] == "localhost"
+
+
+# --- the agent's clarifying question (M7.3 part 2) ---
+
+
+# A service whose agent always runs, may pause, and asks "Which chamber?" before answering.
+@pytest.fixture
+def pausing_service(fake_service, sqlite_engine, make_pdf, tmp_path):
+    from test_agent import ScriptedLLM
+    from test_agent_clarification import ANSWER, APPENDIX, QUESTION_TEXT
+
+    from ragops.agents.checkpoint import sqlite_checkpointer
+    from ragops.agents.nodes import SubQuestions
+    from ragops.db.clarifications import ClarificationRepository
+
+    fake_service.ingest(OPERATOR, make_pdf([QUESTION_TEXT, APPENDIX]), "terms.pdf")
+    fake_service.generate_json = ScriptedLLM(
+        subs=[
+            SubQuestions(questions=[QUESTION_TEXT], clarifying_question="Which chamber?"),
+            SubQuestions(questions=[QUESTION_TEXT]),
+        ],
+        answers=[ANSWER],
+    )
+    fake_service.settings = fake_service.settings.model_copy(
+        update={
+            "agent_mode": "always",
+            "agent_clarification": True,
+            "min_similarity_to_answer": 0.0,
+        }
+    )
+    fake_service.clarifications = ClarificationRepository(sqlite_engine)
+    fake_service.checkpointer = sqlite_checkpointer(tmp_path / "checkpoints.sqlite3")
+    return fake_service
+
+
+def test_the_page_shows_the_agents_question_and_takes_the_next_input_as_the_reply(
+    app, pausing_service
+):
+    app.run()
+
+    app.chat_input[0].set_value("How long do they serve?").run()
+
+    assert not app.exception
+    assert "Which chamber?" in all_text(app)  # plain text, like every model output
+    assert app.session_state["history"] == []  # nothing answered yet
+
+    app.chat_input[0].set_value("the Senate").run()
+
+    assert not app.exception
+    assert "clarification" not in app.session_state
+    asked, answer = app.session_state["history"][0]
+    assert asked == "How long do they serve?"  # the question as typed, not the reply
+    assert answer.answer_found
+    assert "Which chamber?" not in all_text(app)
+
+
+# An expired pause answers 404; the page must not stay stuck waiting for a reply.
+def test_an_expired_pause_does_not_leave_the_page_waiting(app, pausing_service, monkeypatch):
+    from datetime import timedelta
+
+    import ragops.service as service_module
+
+    app.run()
+    app.chat_input[0].set_value("How long do they serve?").run()
+    assert "clarification" in app.session_state
+    later = service_module.utc_now() + timedelta(minutes=31)
+    monkeypatch.setattr(service_module, "utc_now", lambda: later)
+
+    app.chat_input[0].set_value("the Senate").run()
+
+    assert not app.exception
+    assert "clarification" not in app.session_state  # the next input is a new question
+    assert len(app.error) == 1  # and the user is told

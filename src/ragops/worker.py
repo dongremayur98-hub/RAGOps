@@ -15,12 +15,16 @@ import signal
 import socket
 import sys
 import threading
+import time
 
 from ragops.config import Settings
 from ragops.logging_setup import configure_logging
 from ragops.service import RagService, build_service
 
 logger = logging.getLogger(__name__)
+
+# How often an idle worker removes expired paused agent questions (ADR-0028).
+PAUSE_SWEEP_SECONDS = 60
 
 
 # A name for this worker, recorded on the jobs it claims: host and process id.
@@ -38,9 +42,19 @@ def run_worker(
     max_jobs: int | None = None,
 ) -> int:
     jobs_run = 0
+    next_sweep = 0.0
     while not stop.is_set():
         job = service.run_next_job(worker_id)
         if job is None:
+            # Idle: remove expired paused questions of every tenant, once a minute.
+            if time.monotonic() >= next_sweep:
+                next_sweep = time.monotonic() + PAUSE_SWEEP_SECONDS
+                try:
+                    service.purge_all_expired_pauses()
+                except Exception as error:  # a failed sweep must not stop the worker
+                    logger.warning(
+                        "pause sweep failed", extra={"fields": {"error": type(error).__name__}}
+                    )
             stop.wait(poll_seconds)
             continue
         jobs_run += 1

@@ -160,6 +160,16 @@ def test_usage_today(client):
     assert client.get("/usage/today").json() == {"spent_today_usd": 0.0}
 
 
+# Only the caller's own tenant's spend, never the whole system's.
+def test_usage_today_does_not_show_other_tenants_spend(client, fake_service):
+    from ragops.db.tables import DEFAULT_TENANT_ID
+
+    fake_service.usage_ledger.record("generation", "m", 1, 1, 0.25, tenant_id=DEFAULT_TENANT_ID)
+    fake_service.usage_ledger.record("generation", "m", 1, 1, 9.0, tenant_id="another-tenant")
+
+    assert client.get("/usage/today").json() == {"spent_today_usd": 0.25}
+
+
 def test_chat_errors(client):
     empty = client.post("/chat", json={"question": "   "})
     assert empty.status_code == 400
