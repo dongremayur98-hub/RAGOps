@@ -28,6 +28,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0022](0022-answer-feedback.md) | Answer feedback: a thumbs rating keyed by trace id, no comments, scored in Langfuse | Accepted |
 | [0023](0023-answer-cache-and-tenant-budget.md) | An exact-match answer cache (off by default) and a per-tenant daily budget | Accepted |
 | [0024](0024-chat-timeouts-and-fallback-model.md) | Shorter limits for chat calls, an optional fallback model, and a load test | Accepted |
+| [0025](0025-release-gate-on-summaries.md) | A release gate that reads committed run summaries, run by hand | Accepted |
 
 ## Template
 

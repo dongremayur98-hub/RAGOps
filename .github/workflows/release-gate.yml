@@ -1,0 +1,49 @@
+name: Release gate
+
+# Run by hand before each release (Actions tab > Release gate > Run workflow). It compares two
+# committed evaluation runs and fails when the candidate is worse than the baseline. It needs
+# no API key, index or corpus: it reads only eval/runs/<run>/summary.json. See docs/monitoring.md.
+on:
+  workflow_dispatch:
+    inputs:
+      baseline_run:
+        description: "Folder name under eval/runs/ of the run the current release was judged by"
+        required: true
+      candidate_run:
+        description: "Folder name under eval/runs/ of the run of the configuration to release"
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    env:
+      UV_LINK_MODE: copy
+      # Inputs go through the environment, never straight into the shell command, so a
+      # crafted value cannot run code (script injection).
+      BASELINE_RUN: ${{ inputs.baseline_run }}
+      CANDIDATE_RUN: ${{ inputs.candidate_run }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Install dependencies exactly as locked
+        run: uv sync --locked
+
+      - name: Check the run names are plain folder names
+        run: |
+          for name in "$BASELINE_RUN" "$CANDIDATE_RUN"; do
+            if ! printf '%s' "$name" | grep -Eq '^[A-Za-z0-9._-]+$'; then
+              echo "not a plain run folder name: $name" >&2
+              exit 2
+            fi
+          done
+
+      - name: Run the release gate
+        run: |
+          set -o pipefail
+          uv run python scripts/release_gate.py \
+            "eval/runs/$BASELINE_RUN" "eval/runs/$CANDIDATE_RUN" | tee gate.txt
+          { echo '```'; cat gate.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
