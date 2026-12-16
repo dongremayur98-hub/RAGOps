@@ -320,6 +320,7 @@ def test_a_model_call_past_the_hard_limit_raises():
         run(llm, searches, agent_max_cost_usd=0.0015)  # decompose + 1 grade = 0.002
 
     assert stopped.value.limit == "cost"
+    assert stopped.value.cost_usd == pytest.approx(0.002)  # what it had spent when it stopped
     assert llm.count(ModelAnswer) == 0  # nothing was spent on an answer it could not afford
 
 

@@ -87,7 +87,7 @@ class Meter:
     def __call__(self, prompt, schema, **kwargs):
         if self.budget:
             self.budget.check_before_call(
-                self.state, self.calls, self.input_tokens + self.output_tokens, self.cost_usd
+                self.state, self.calls, self.input_tokens, self.output_tokens, self.cost_usd
             )
         result = self.generate_json(prompt, schema, **kwargs)
         self.calls += 1

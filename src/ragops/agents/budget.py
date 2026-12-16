@@ -22,9 +22,13 @@ class AgentBudgetExceededError(RuntimeError):
     """One question used up the agent's budget. `limit` names which: llm_calls, tokens,
     cost or time. This is per question, unlike the daily caps (UsageLimitError)."""
 
-    def __init__(self, limit: str):
+    def __init__(self, limit: str, input_tokens: int = 0, output_tokens: int = 0, cost_usd=0.0):
         super().__init__(f"the agent's {limit} budget for one question is used up")
         self.limit = limit
+        # What the question had used when it stopped (0 when unknown), for evaluation rows.
+        self.input_tokens = input_tokens
+        self.output_tokens = output_tokens
+        self.cost_usd = cost_usd
 
 
 class AgentBudget:
@@ -63,10 +67,18 @@ class AgentBudget:
         return self.reached(self.spent(state), EXPLORE_FRACTION)
 
     # Raises before a model call that would start past a limit.
-    def check_before_call(self, state: dict, extra_calls: int, extra_tokens: int, extra_cost):
-        limit = self.reached(self.spent(state, extra_calls, extra_tokens, extra_cost), 1.0)
+    def check_before_call(
+        self, state: dict, extra_calls: int, extra_input: int, extra_output: int, extra_cost
+    ):
+        spent = self.spent(state, extra_calls, extra_input + extra_output, extra_cost)
+        limit = self.reached(spent, 1.0)
         if limit:
-            raise AgentBudgetExceededError(limit)
+            raise AgentBudgetExceededError(
+                limit,
+                state.get("input_tokens", 0) + extra_input,
+                state.get("output_tokens", 0) + extra_output,
+                spent["cost"],
+            )
 
     # Raises when the time is up (the searches check it; they make no model calls).
     def check_time(self):

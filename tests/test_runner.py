@@ -6,6 +6,7 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
+from ragops.agents.budget import AgentBudgetExceededError
 from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.answer_judges import (
@@ -218,6 +219,34 @@ def test_judged_run_needs_a_judge(indexed_service, dataset, tmp_path):
 
 # A cap stops the run cleanly, keeps what was done, and --resume finishes it without
 # repeating an item.
+# A question that uses up the agent's budget is a failed item, not a stopped run: it counts
+# as missed when answerable, is not credited as a correct abstention when unanswerable, and
+# keeps what it spent.
+def test_an_over_budget_question_is_recorded_as_a_failed_item(indexed_service, dataset, tmp_path):
+    real_ask = indexed_service.ask_with_details
+
+    def ask(access, question, document_ids=None, history=None, **kwargs):
+        if question != LEAVE_TEXT:  # hr-002 (answerable) and hr-003 (unanswerable)
+            raise AgentBudgetExceededError("cost", 100, 20, 0.05)
+        return real_ask(access, question, document_ids, history, **kwargs)
+
+    indexed_service.ask_with_details = ask
+    outcome = run_evaluation(
+        config(dataset, mode="answers"), service=indexed_service, runs_dir=tmp_path
+    )
+
+    assert outcome.complete is True
+    answers = outcome.summary["answers"]
+    assert answers["budget_exceeded"] == 2
+    assert answers["answerable_answered"] == 0.5
+    assert answers["unanswerable_abstained"] is None  # the crash is not a correct abstention
+    assert answers["abstain_reasons"] == {"budget_exceeded": 2}
+    assert outcome.summary["cost_usd"]["answers"] > 0.1  # 2 x 0.05 spent before stopping
+    rows = [json.loads(line) for line in (outcome.folder / "items.jsonl").read_text().splitlines()]
+    assert [row.get("budget_exceeded") for row in rows] == [None, "cost", "cost"]
+    assert rows[1]["metrics"]["hit@5"] == 0.0  # counted as a retrieval miss, not skipped
+
+
 def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tmp_path):
     real_retrieve = indexed_service.retrieve
     questions = []

@@ -31,6 +31,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ragops.agents.budget import AgentBudgetExceededError
 from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.answer_judges import (
@@ -50,6 +51,7 @@ from ragops.evaluation.retrieval_metrics import (
 )
 from ragops.evaluation.runs import describe_run, indexed_filenames
 from ragops.generation.prompts import source_id
+from ragops.models import Answer
 from ragops.providers.gemini import UsageLimitError
 from ragops.service import RagService
 
@@ -183,6 +185,23 @@ def _judge(item, answer, judge_json, judge_cache, judge_model) -> tuple[AnswerJu
     return judgement, False
 
 
+# The answer recorded for a question that used up the agent's budget: no answer (so an
+# answerable item counts as missed), with the tokens and cost spent before it stopped.
+def _budget_failure(error: AgentBudgetExceededError) -> Answer:
+    return Answer(
+        answer_found=False,
+        sentences=[],
+        citations=[],
+        sources=[],
+        abstain_reason="budget_exceeded",
+        citation_problems=[],
+        prompt_version="",
+        input_tokens=error.input_tokens,
+        output_tokens=error.output_tokens,
+        cost_usd=error.cost_usd,
+    )
+
+
 # Evaluates one item and returns its row. Raises UsageLimitError when a cap or quota stops it.
 def evaluate_item(
     service: RagService,
@@ -199,9 +218,13 @@ def evaluate_item(
             operator_access(), item.question, history=item.history or None
         )
     else:
-        answer, retrieved, stage_seconds = service.ask_with_details(
-            operator_access(), item.question, history=item.history or None
-        )
+        try:
+            answer, retrieved, stage_seconds = service.ask_with_details(
+                operator_access(), item.question, history=item.history or None
+            )
+        except AgentBudgetExceededError as error:
+            answer, retrieved, stage_seconds = _budget_failure(error), [], {}
+            row["budget_exceeded"] = error.limit
 
     row["retrieved"] = [chunk.chunk_id for chunk in retrieved]
     row["similarities"] = [round(chunk.similarity, 4) for chunk in retrieved]

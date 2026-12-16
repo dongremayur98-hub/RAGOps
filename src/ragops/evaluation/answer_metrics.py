@@ -47,7 +47,9 @@ def share(values: list[float]) -> float | None:
 def answer_metrics(rows: list[dict]) -> dict:
     answered = [row for row in rows if row["answer_found"]]
     answerable = [row for row in rows if row["answerable"]]
-    unanswerable = [row for row in rows if not row["answerable"]]
+    # A question that used up the agent's budget didn't abstain on purpose, so it is not
+    # credited as a correct abstention; it is counted on its own.
+    unanswerable = [row for row in rows if not row["answerable"] and not row.get("budget_exceeded")]
 
     abstain_reasons = {}
     for row in rows:
@@ -75,6 +77,7 @@ def answer_metrics(rows: list[dict]) -> dict:
         "context_recall": share(
             [row["context_recall"] for row in rows if row["context_recall"] is not None]
         ),
+        "budget_exceeded": sum(1 for row in rows if row.get("budget_exceeded")),
         "abstain_reasons": abstain_reasons,
         "top_similarities": {
             "answerable": sorted(top_similarities["answerable"]),
