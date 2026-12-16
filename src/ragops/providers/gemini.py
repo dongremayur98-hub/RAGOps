@@ -13,11 +13,13 @@ Safeguards around every request:
 """
 
 import json
+import logging
 import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 
+import httpx
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
@@ -27,6 +29,8 @@ from ragops.db.tenancy import current_tenant_id
 from ragops.models import Chunk
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
+
+logger = logging.getLogger(__name__)
 
 # How calls are labeled in the usage ledger.
 EMBEDDING_CALL_KIND = "embedding"
@@ -98,6 +102,24 @@ def build_http_options() -> types.HttpOptions:
             attempts=5,  # including the first request
             initial_delay=5.0,
             max_delay=60.0,
+            exp_base=2.0,
+            jitter=1.0,
+            http_status_codes=[408, 429, 500, 502, 503, 504],
+        ),
+    )
+
+
+# The shorter limits for calls a person is waiting on (M8.3 part 2): at most
+# interactive_max_attempts requests of interactive_timeout_seconds each, 2 s apart. With the
+# defaults that is about 42 s in the worst case, not the 6 minutes of build_http_options.
+# They go on each request, over the client's patient defaults.
+def interactive_http_options(settings: Settings) -> types.HttpOptions:
+    return types.HttpOptions(
+        timeout=int(settings.interactive_timeout_seconds * 1000),
+        retry_options=types.HttpRetryOptions(
+            attempts=settings.interactive_max_attempts,
+            initial_delay=2.0,
+            max_delay=10.0,
             exp_base=2.0,
             jitter=1.0,
             http_status_codes=[408, 429, 500, 502, 503, 504],
@@ -302,22 +324,41 @@ class GeminiProvider:
             contents = [prompt]
             for image in images:
                 contents.append(types.Part.from_bytes(data=image, mime_type="image/png"))
-        try:
-            response = self.client.models.generate_content(
-                model=model,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=system_instruction,
-                    response_mime_type="application/json",
-                    response_schema=schema,
-                    thinking_config=types.ThinkingConfig(
-                        thinking_level=types.ThinkingLevel(thinking_level.upper())
-                    ),
-                    max_output_tokens=max_output_tokens,
-                ),
-            )
-        except errors.ClientError as error:
-            raise _daily_quota_error(error, model) from error
+        # An answer is awaited by a person (short limits) and may use a second model.
+        interactive = kind == GENERATION_CALL_KIND
+        models_to_try = [model]
+        fallback = self.settings.generation_fallback_model
+        if interactive and fallback is not None and fallback != model:
+            models_to_try.append(fallback)
+        config = types.GenerateContentConfig(
+            system_instruction=system_instruction,
+            response_mime_type="application/json",
+            response_schema=schema,
+            thinking_config=types.ThinkingConfig(
+                thinking_level=types.ThinkingLevel(thinking_level.upper())
+            ),
+            max_output_tokens=max_output_tokens,
+            http_options=interactive_http_options(self.settings) if interactive else None,
+        )
+        for position, model_name in enumerate(models_to_try):
+            has_fallback_left = position + 1 < len(models_to_try)
+            try:
+                response = self.client.models.generate_content(
+                    model=model_name, contents=contents, config=config
+                )
+                model = model_name
+                break
+            except errors.ClientError as error:
+                # Only a rate limit is worth another model; a bad request fails the same way.
+                if has_fallback_left and error.code == 429:
+                    self._log_fallback(model_name, models_to_try[position + 1], error)
+                    continue
+                raise _daily_quota_error(error, model_name) from error
+            except (errors.ServerError, httpx.TransportError) as error:
+                if has_fallback_left:
+                    self._log_fallback(model_name, models_to_try[position + 1], error)
+                    continue
+                raise
 
         # Record first: the call is billed even if its answer is unusable.
         usage = response.usage_metadata
@@ -339,6 +380,19 @@ class GeminiProvider:
             )
         return GenerationResult(response.parsed, input_tokens, output_tokens, cost)
 
+    # Says that the generation model failed and another will be tried; the error's class only.
+    def _log_fallback(self, failed_model: str, next_model: str, error: Exception) -> None:
+        logger.warning(
+            "generation model failed, trying the fallback",
+            extra={
+                "fields": {
+                    "failed_model": failed_model,
+                    "fallback_model": next_model,
+                    "error": type(error).__name__,
+                }
+            },
+        )
+
     # Sends one embedding request: wait for our turn, check the budget, send, record, check.
     def _embed_texts(self, texts: list[str], kind: str) -> list[list[float]]:
         self._wait_for_turn()
@@ -355,7 +409,13 @@ class GeminiProvider:
                 model=self.settings.embedding_model,
                 contents=contents,
                 config=types.EmbedContentConfig(
-                    output_dimensionality=self.settings.embedding_dimensions
+                    output_dimensionality=self.settings.embedding_dimensions,
+                    # A question's vector is awaited by a person; a document's is not.
+                    http_options=(
+                        interactive_http_options(self.settings)
+                        if kind == QUERY_EMBEDDING_CALL_KIND
+                        else None
+                    ),
                 ),
             )
         except errors.ClientError as error:
