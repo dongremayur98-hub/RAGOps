@@ -11,7 +11,8 @@ index or with each other. The registry tracks the default index and is not chang
 --dry-run chunks every ready document locally and counts the texts the embedding cache does
 not hold yet: that is what the run will cost (the free tier allows 1,000 texts a day). The
 real run is resumable: a document already in the collection is skipped, and a document
-stopped by a cap or the daily quota is embedded again from its cached batches.
+stopped by a cap or the daily quota is embedded again from its cached batches. Scanned pages
+are re-chunked from the transcriptions stored with the version (P6), never read again.
 Then evaluate it: uv run python scripts/run_eval.py --config <the same config>
 """
 
@@ -23,7 +24,8 @@ from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.db.tenancy import tenant_scope
 from ragops.evaluation.runner import load_config, resolve_settings
-from ragops.ingestion.pipeline import file_suffix, make_chunks, read_clean_pages
+from ragops.ingestion.assets import pages_with_stored_transcriptions
+from ragops.ingestion.pipeline import chunks_with_assets, file_suffix, read_clean_pages
 from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
 from ragops.service import RagService, build_service
 from ragops.storage.embedding_cache import EmbeddingCache
@@ -54,7 +56,10 @@ def _reindex(service, operator, embedding_cache, dry_run) -> dict:
             continue
         stored_path = service.file_store.path_for(record.version_id, file_suffix(record.filename))
         title, pages, _empty_pages = read_clean_pages(stored_path, record.filename, settings)
-        chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
+        # Scanned pages come back from their stored transcriptions: no vision model calls.
+        stored_assets = service.assets.for_version(record.version_id)
+        pages = pages_with_stored_transcriptions(pages, stored_assets)
+        chunks = chunks_with_assets(record, title, pages, stored_assets, settings)
         totals["chunks"] += len(chunks)
         if embedding_cache is not None:
             texts = {document_text_for_embedding(chunk) for chunk in chunks}

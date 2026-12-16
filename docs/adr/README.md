@@ -19,6 +19,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0013](0013-own-logins-jwt-argon2.md) | RAGOps keeps its own logins: Argon2 passwords and short-lived HS256 tokens | Accepted |
 | [0014](0014-authorization-prefilter-and-row-level-security.md) | Authorization: a scope resolved in SQL before every search, and Row-Level Security underneath | Accepted |
 | [0015](0015-audit-log-and-rate-limits.md) | An insert-only audit table in the app's database, and rate limits in the API process | Accepted |
+| [0016](0016-multimodal-assets-and-vision-ocr.md) | Document assets, chunk kinds, and Gemini vision for scanned pages | Accepted |
 
 ## Template
 

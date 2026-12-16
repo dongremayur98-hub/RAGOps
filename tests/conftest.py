@@ -13,6 +13,20 @@ import pytest
 TEST_JWT_SECRET = "test-only-secret-0123456789abcdef0123456789"
 
 
+# Stops every Chroma system a test started. Chroma keeps one per folder for the whole process,
+# each with its own pool of Rust threads, and every test uses a new folder: without this, a
+# full run piles up about 2,000 threads and hangs inside chromadb. _identifier_to_system is
+# private; Client.close() does the same per client, but tests don't keep their clients.
+@pytest.fixture(autouse=True)
+def stop_chroma_systems():
+    yield
+    from chromadb.api.shared_system_client import SharedSystemClient
+
+    for system in list(SharedSystemClient._identifier_to_system.values()):
+        system.stop()
+    SharedSystemClient.clear_system_cache()
+
+
 # Gives tests a function that writes a small PDF with known text on known pages, so parsing
 # can be checked without any real document or network access.
 @pytest.fixture
@@ -160,6 +174,7 @@ def fake_llm():
 @pytest.fixture
 def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
     from ragops.config import Settings
+    from ragops.db.assets import AssetRepository
     from ragops.db.audit import AuditLog
     from ragops.db.conversations import ConversationRepository
     from ragops.db.documents import DocumentRepository
@@ -188,6 +203,7 @@ def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
         conversations=ConversationRepository(sqlite_engine),
         users=UserRepository(sqlite_engine),
         audit=AuditLog(sqlite_engine),
+        assets=AssetRepository(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),

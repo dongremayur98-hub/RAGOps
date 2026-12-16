@@ -60,6 +60,8 @@ def test_upsert_stores_text_and_metadata(index):
             "title": "Title of doc-a",
             "page_number": 1,
             "chunk_index": 1,
+            "kind": "text",
+            "asset_id": "",
         }
     ]
 

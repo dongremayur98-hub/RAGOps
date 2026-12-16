@@ -75,6 +75,8 @@ class PgVectorIndex:
                     "page_number": chunk.page_number,
                     "chunk_index": chunk.chunk_index,
                     "text": chunk.text,
+                    "kind": chunk.kind,
+                    "asset_id": chunk.asset_id,
                     "embedding": vector,
                     "created_at": utc_now(),
                 }
@@ -83,7 +85,15 @@ class PgVectorIndex:
             for start in range(0, len(rows), UPSERT_BATCH_SIZE):
                 statement = insert(ChunkRow).values(rows[start : start + UPSERT_BATCH_SIZE])
                 replaced = {}
-                for column in ("filename", "title", "page_number", "chunk_index", "text"):
+                for column in (
+                    "filename",
+                    "title",
+                    "page_number",
+                    "chunk_index",
+                    "text",
+                    "kind",
+                    "asset_id",
+                ):
                     replaced[column] = statement.excluded[column]
                 replaced["embedding"] = statement.excluded.embedding
                 session.execute(
@@ -197,6 +207,8 @@ class PgVectorIndex:
                         chunk_index=chunk.chunk_index,
                         text=chunk.text,
                         similarity=1.0 - float(row.distance),  # cosine distance = 1 - similarity
+                        kind=chunk.kind,
+                        asset_id=chunk.asset_id,
                     )
                 )
         return results
@@ -237,4 +249,6 @@ def _chunk(row: ChunkRow) -> Chunk:
         page_number=row.page_number,
         chunk_index=row.chunk_index,
         text=row.text,
+        kind=row.kind,
+        asset_id=row.asset_id,
     )

@@ -14,6 +14,7 @@ from ragops.providers.gemini import (
     GENERATION_CALL_KIND,
     JUDGE_CALL_KIND,
     QUERY_EMBEDDING_CALL_KIND,
+    VISION_CALL_KIND,
     CallCapExceededError,
     CostCapExceededError,
     DailyQuotaExceededError,
@@ -234,6 +235,40 @@ def test_judge_json_stops_at_the_shared_budget(tmp_path):
     with pytest.raises(CostCapExceededError):
         provider.judge_json("the prompt", Verdict, system_instruction="the rules")
     assert client.models.generate_requests == []
+
+
+# A scanned page goes after the prompt as an inline PNG part, to the vision model (P6).
+def test_read_image_json_sends_the_image_to_the_vision_model(tmp_path):
+    settings = make_settings(vision_thinking_level="minimal", vision_max_output_tokens=2048)
+    provider, client, ledger, _ = make_provider(tmp_path, settings=settings)
+
+    provider.read_image_json(
+        "Transcribe page 1.", Verdict, b"\x89PNG fake", system_instruction="the rules"
+    )
+
+    request = client.models.generate_requests[0]
+    prompt, image = request["contents"]
+    assert prompt == "Transcribe page 1."
+    assert (image.inline_data.data, image.inline_data.mime_type) == (b"\x89PNG fake", "image/png")
+    assert request["model"] == settings.vision_model
+    assert request["config"].thinking_config.thinking_level == types.ThinkingLevel.MINIMAL
+    assert request["config"].max_output_tokens == 2048
+    assert request["config"].system_instruction == "the rules"
+    assert ledger.calls_today(VISION_CALL_KIND) == 1
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 0
+
+
+# Reading a long scan must not use up the calls the app needs to answer questions.
+def test_read_image_json_stops_at_its_own_daily_cap(tmp_path):
+    provider, client, ledger, _ = make_provider(
+        tmp_path, settings=make_settings(max_vision_calls_per_day=1)
+    )
+    ledger.record(VISION_CALL_KIND, "gemini-3.5-flash-lite", 1, 1, 0.0)
+
+    with pytest.raises(CallCapExceededError, match="RAGOPS_MAX_VISION_CALLS_PER_DAY"):
+        provider.read_image_json("p", Verdict, b"png", system_instruction="the rules")
+    assert client.models.generate_requests == []
+    provider.generate_json("the prompt", Verdict, system_instruction="the rules")
 
 
 # One real call of each kind, with made-up text only.

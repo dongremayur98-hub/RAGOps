@@ -79,6 +79,39 @@ def parse_pdf(path: Path) -> ParsedPdf:
     return ParsedPdf(title=title, pages=pages)
 
 
+# A page rendered as a PNG image at this resolution, as shown (rotation applied), for a model
+# to read (a scanned page) and for thumbnails. clip limits it to a rectangle in PDF points.
+def render_page_png(
+    path: Path, page_number: int, dpi: int, clip: list[float] | None = None
+) -> bytes:
+    with _open_pdf(path) as document:
+        page = document.load_page(page_number - 1)
+        pixmap = page.get_pixmap(dpi=dpi, clip=None if clip is None else pymupdf.Rect(clip))
+        return pixmap.tobytes("png")
+
+
+# Writes a copy of source in which the given pages (all when pages is None) are pictures of
+# themselves at this resolution, with no text layer, as a scanner makes them; the other pages
+# are copied unchanged. Returns how many pages were pictured. For the scanned golden subset.
+def write_scanned_copy(source: Path, destination: Path, pages: set[int] | None, dpi: int) -> int:
+    pictured = 0
+    with _open_pdf(source) as original, pymupdf.open() as copy:
+        for index in range(original.page_count):
+            page_number = index + 1
+            if pages is not None and page_number not in pages:
+                copy.insert_pdf(original, from_page=index, to_page=index)
+                continue
+            page = original.load_page(index)
+            picture = page.get_pixmap(dpi=dpi)
+            scanned_page = copy.new_page(width=page.rect.width, height=page.rect.height)
+            scanned_page.insert_image(scanned_page.rect, pixmap=picture)
+            pictured += 1
+        copy.set_metadata({"title": original.metadata.get("title") or ""})
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        copy.save(destination, garbage=3, deflate=True)
+    return pictured
+
+
 # Reads every page as Markdown: headings become "#" lines, so the section-aware chunker can
 # split at them. Page numbers and the title work as in parse_pdf. Page headers and footers
 # are kept: dropping them can drop real text at the top of a page. OCR stays off until P6.

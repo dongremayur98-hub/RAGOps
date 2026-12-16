@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from ragops.auth.access import AccessContext
 from ragops.config import Settings
 from ragops.db.app_role import grant_statements
+from ragops.db.assets import AssetDraft, AssetRepository
 from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
@@ -91,6 +92,7 @@ def make_service(engine, tmp_path, fake_embedder, fake_llm) -> RagService:
         conversations=ConversationRepository(engine),
         users=UserRepository(engine),
         audit=AuditLog(engine),
+        assets=AssetRepository(engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
@@ -112,6 +114,8 @@ def seed(service, make_pdf, make_canary):
         path = make_pdf([text_of_document], filename=f"{name}.pdf")
         document = service.ingest(access, path, f"{name}.pdf").record
         service.set_acl(access, document.id, [AclEntry("group", group.id, "read")])
+        table = AssetDraft(str(uuid.uuid4()), "table", 1, None, None, "| a |", None, None, "test")
+        service.assets.replace_for_version(tenant_id, document.id, document.version_id, [table])
         service.chat(access, text_of_document)
         callers[name] = SimpleNamespace(access=access, text=text_of_document, document=document)
     return canaries, callers

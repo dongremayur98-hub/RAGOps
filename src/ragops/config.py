@@ -107,6 +107,20 @@ class Settings(BaseSettings):
     judge_max_output_tokens: int = Field(default=2048, gt=0)
     judge_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
 
+    # Multimodal ingestion (P6). Each step is off until an evaluation run shows it helps.
+    # Images go to vision_model, a Gemini model that reads images; its calls have their own
+    # daily cap and share the daily budget.
+    vision_model: str = Field(default="gemini-3.5-flash-lite", min_length=1)
+    vision_thinking_level: Literal["minimal", "low", "medium", "high"] = "low"
+    vision_max_output_tokens: int = Field(default=4096, gt=0)
+    max_vision_calls_per_day: int = Field(default=100, gt=0)
+    # Scanned pages (too little text) are rendered and transcribed by vision_model, at most
+    # max_ocr_pages_per_document per document; the rest stay empty. Transcribed chunks are
+    # marked "ocr", because a model can misread.
+    ocr_scanned_pages: bool = False
+    max_ocr_pages_per_document: int = Field(default=50, ge=1)
+    page_image_dpi: int = Field(default=150, ge=72, le=300)
+
     # Limits on what users can send.
     max_upload_mb: int = Field(default=25, gt=0)
     max_pages: int = Field(default=500, gt=0)
@@ -222,7 +236,12 @@ class Settings(BaseSettings):
     # silently switch off the budget cap.
     @model_validator(mode="after")
     def check_every_configured_model_has_a_price(self):
-        configured_models = [self.generation_model, self.judge_model, self.embedding_model]
+        configured_models = [
+            self.generation_model,
+            self.judge_model,
+            self.embedding_model,
+            self.vision_model,
+        ]
         for model_name in configured_models:
             if model_name not in self.model_prices:
                 raise ValueError(

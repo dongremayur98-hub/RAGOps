@@ -6,6 +6,7 @@ import pytest
 
 from ragops.auth.access import operator_access
 from ragops.config import Settings
+from ragops.db.assets import AssetRepository
 from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
@@ -44,6 +45,7 @@ def pg_service(tmp_path, fake_embedder, fake_llm, make_postgres_engine):
         conversations=ConversationRepository(engine),
         users=UserRepository(engine),
         audit=AuditLog(engine),
+        assets=AssetRepository(engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),

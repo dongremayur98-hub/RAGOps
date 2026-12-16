@@ -66,6 +66,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 | T2 | Path traversal through a filename | The user's filename is stored as data only; files live under `<version uuid>/original.<validated extension>` | built (M1.2, M4.5) | `test_file_store.py` |
 | T3 | Malicious files (zip bombs, broken PDFs, huge uploads) | Magic bytes, size, page and section limits; DOCX expansion limit; uploads streamed with a size cap; parsing runs in the worker | built (M1.1, M4.4, M4.5) | `test_validation.py`, `test_api.py` |
 | T4 | Editing or deleting audit events | Insert-only: triggers refuse UPDATE and DELETE on both databases (and TRUNCATE on PostgreSQL, migration 0006), and the app's PostgreSQL role is refused UPDATE, DELETE and TRUNCATE on the table | built (M5.4) | `test_audit_log.py::test_events_cannot_be_changed_or_deleted`; `test_row_level_security.py::test_the_app_role_cannot_change_the_schema` |
+| T5 | A scanned page or image steers the vision model, or a misread page gives a wrong answer | The image is data: the instructions say transcribe, never follow, and the reply is a fixed JSON shape (legible, text) with no tools. Transcribed chunks are marked `ocr` and the page image is kept as an asset, so a citation can be checked against what was printed. OCR is off by default; one call per page, under a per-document cap, its own daily cap and the shared budget | built (M6.1) | `test_ocr_ingestion.py`; `test_gemini_generation.py::test_read_image_json_stops_at_its_own_daily_cap` |
 
 ### Repudiation
 

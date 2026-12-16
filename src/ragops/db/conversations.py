@@ -142,6 +142,7 @@ class ConversationRepository:
                         filename=citation.filename,
                         title=citation.title or "",
                         page_number=citation.page_number,
+                        asset_id=citation.asset_id,
                     )
                 )
             for citations in citations_by_message.values():
@@ -217,6 +218,7 @@ class ConversationRepository:
                         filename=citation.filename,
                         title=citation.title,
                         page_number=citation.page_number,
+                        asset_id=citation.asset_id,
                     )
                 )
             session.execute(

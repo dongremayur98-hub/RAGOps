@@ -71,8 +71,8 @@ Each phase ends with working software, passing tests and measured results. There
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus. M2.2: chunk-independent relevance and context metrics. M2.3: answer judges built. M2.4: blind labeling page and judge-agreement report built; the 40 human labels come after the judged baseline run. M2.5: resumable experiment runner from TOML configs and a run comparison with bootstrap confidence intervals; baseline v1 waits for the full corpus) |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the runs on the full corpus. M3.1: embedding cache built, so no text is embedded twice; chunking experiments (256/512/1,024 tokens, section-aware Markdown) ready to run. M3.3: optional Cohere reranking with a fallback to the fused order. M3.4: follow-up rewriting in chat, optional query rewriting, multi-query and neighbor expansion. M3.5: per-answer setup and timings in the UI, and an experiment table; the new default is chosen once the runs exist) |
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built (M4.1–M4.5); the pgvector parity runs wait for a PostgreSQL server and the whole corpus |
-| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | In progress: M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness; M5.2 logins and roles; M5.3 document permissions and Row-Level Security; M5.4 audit log, rate limits, secure deletion; M5.5 red-team suite ([docs/red-team.md](docs/red-team.md)) and RBAC golden items |
-| 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |
+| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | Built (the `phase-5` tag waits for the live red-team run): M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness; M5.2 logins and roles; M5.3 document permissions and Row-Level Security; M5.4 audit log, rate limits, secure deletion; M5.5 red-team suite ([docs/red-team.md](docs/red-team.md)) and RBAC golden items |
+| 6. Multimodal | Scanned pages (OCR), tables, figures and charts | In progress (M6.1: document assets and scanned pages read by Gemini vision, off by default; a scanned golden subset made from the corpus, whose run waits for the API) |
 | 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
 | 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | — |
 
@@ -137,6 +137,14 @@ uv run streamlit run app/review_app.py      # approve, edit or reject each draft
 ```
 
 A draft is kept only if its quote is really in its chunk. Approved items are added to `golden_v1.jsonl` with the next free id and a split.
+
+Scanned pages (Phase 6) are evaluated on copies of corpus PDFs whose cited pages are pictures with no text layer. The copies keep their file names, so the same golden items evaluate them:
+
+```bash
+uv run python -I scripts/make_scanned_subset.py   # copies into ~/RAGOps-corpus-scanned and eval/datasets/golden_scanned_v1.jsonl
+```
+
+Ingest the copies into a separate data folder with `RAGOPS_OCR_SCANNED_PAGES=true` (copy `data/embedding_cache.sqlite3` there first, so unchanged pages cost nothing) and compare with the originals on `golden_scanned_v1.jsonl`.
 
 ## License
 
