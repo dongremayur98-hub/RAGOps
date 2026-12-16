@@ -20,7 +20,7 @@ The blueprint's failure cases for an agent are infinite rewrite loops, graders t
 
 ## Consequences
 - With the defaults a worst-case question makes at most 10 model calls and costs at most about $0.10.
-- The evaluation runner does not yet record an over-budget question as a failed item (it would stop the run with an error); M7.4 handles that when the agent is compared with single-pass.
+- The evaluation runner records an over-budget question as a failed item, not a stopped run (M7.4 groundwork): no answer (`abstain_reason` "budget_exceeded"), retrieval counted as a miss, the tokens and cost spent before it stopped, `budget_exceeded` in the row, and a count in the summary's `answers`. An unanswerable item that ran out of budget is not credited as a correct abstention (it leaves `unanswerable_abstained`). A recursion-limit failure records no usage (the state is lost).
 - The defaults are untested against real Gemini (token counts per call, cost per call); M7.4's run shows how often questions stop early (`budget_stop` is in the logs).
 
 ## Revisit when
