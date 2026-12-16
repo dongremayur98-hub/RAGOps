@@ -368,7 +368,14 @@ class DocumentRepository:
     def readable_document_ids(
         self, access: AccessContext, requested: list[str] | None = None
     ) -> frozenset[str]:
-        query = select(Document.id).where(
+        return frozenset(self.readable_versions(access, requested))
+
+    # The same documents, each with the id of its current version (the answer cache's key
+    # changes when a version, a permission or a deletion does).
+    def readable_versions(
+        self, access: AccessContext, requested: list[str] | None = None
+    ) -> dict[str, str]:
+        query = select(Document.id, Document.current_version_id).where(
             _allowed(access, READ),
             Document.deleted_at.is_(None),
             Document.current_version_id.is_not(None),
@@ -376,7 +383,7 @@ class DocumentRepository:
         if requested is not None:
             query = query.where(Document.id.in_(list(requested)))
         with Session(self.engine) as session:
-            return frozenset(session.scalars(query).all())
+            return {document_id: version_id for document_id, version_id in session.execute(query)}
 
     # What this caller may do with a document: "write", "read", or None when they may not
     # see it at all (another tenant's, not shared with them, unknown, or deleted unless

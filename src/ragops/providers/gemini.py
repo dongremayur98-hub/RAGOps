@@ -23,6 +23,7 @@ from google.genai import errors, types
 from pydantic import BaseModel
 
 from ragops.config import ModelPrice, Settings
+from ragops.db.tenancy import current_tenant_id
 from ragops.models import Chunk
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.usage_ledger import UsageLedger
@@ -50,6 +51,11 @@ class UsageLimitError(RuntimeError):
 
 class CostCapExceededError(UsageLimitError):
     """Today's estimated spend has reached the daily budget, so no request was sent."""
+
+
+class TenantBudgetExceededError(UsageLimitError):
+    """This tenant's estimated spend today has reached tenant_daily_budget_usd, so no request
+    was sent. Other tenants are not affected."""
 
 
 class CallCapExceededError(UsageLimitError):
@@ -320,7 +326,9 @@ class GeminiProvider:
         if usage:
             output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
         cost = estimate_cost_usd(self.settings.model_prices[model], input_tokens, output_tokens)
-        self.ledger.record(kind, model, input_tokens, output_tokens, cost)
+        self.ledger.record(
+            kind, model, input_tokens, output_tokens, cost, tenant_id=current_tenant_id()
+        )
 
         if not isinstance(response.parsed, schema):
             finish_reason = "unknown"
@@ -362,6 +370,7 @@ class GeminiProvider:
             input_tokens,
             0,
             estimate_cost_usd(price, input_tokens, 0),
+            tenant_id=current_tenant_id(),
         )
         self.next_request_allowed_at = started_at + self._seconds_between_requests(input_tokens)
 
@@ -373,8 +382,19 @@ class GeminiProvider:
         if seconds_to_wait > 0:
             self.sleep(seconds_to_wait)
 
-    # Refuses to send anything once today's estimated spend has reached the daily budget.
+    # Refuses to send anything once today's estimated spend has reached the daily budget, or
+    # the current tenant's own budget (tenant_daily_budget_usd) when one is set.
     def _check_budget(self) -> None:
+        tenant_id = current_tenant_id()
+        tenant_budget = self.settings.tenant_daily_budget_usd
+        if tenant_id is not None and tenant_budget is not None:
+            tenant_spent = self.ledger.spent_today_usd(tenant_id)
+            if tenant_spent >= tenant_budget:
+                raise TenantBudgetExceededError(
+                    f"this tenant's estimated spend today ${tenant_spent:.4f} has reached its"
+                    f" daily budget ${tenant_budget:.2f}; raise RAGOPS_TENANT_DAILY_BUDGET_USD"
+                    " or wait until tomorrow (UTC)"
+                )
         spent = self.ledger.spent_today_usd()
         budget = self.settings.daily_budget_usd
         if spent >= budget:

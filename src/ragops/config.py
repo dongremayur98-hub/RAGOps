@@ -108,6 +108,11 @@ class Settings(BaseSettings):
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
+    # Answer cache (M8.3, ADR-0023): an exact repeat of a first-turn question, by the same
+    # tenant over the same readable documents, is answered from memory with no API call.
+    # 0 entries = off (the default; a cache is turned on only after it is measured).
+    answer_cache_entries: int = Field(default=0, ge=0)
+    answer_cache_ttl_seconds: float = Field(default=3600.0, gt=0)
     max_context_tokens: int = Field(default=6000, gt=0)  # sources sent to the LLM, estimated
     # Includes thinking tokens, so it also caps what thinking can cost.
     generation_max_output_tokens: int = Field(default=1024, gt=0)
@@ -163,6 +168,9 @@ class Settings(BaseSettings):
     # (2026-12-15). Ingestion paces itself below this, so requests aren't refused with 429.
     max_embed_tokens_per_minute: int = Field(default=30_000, gt=0)
     daily_budget_usd: float = Field(default=1.0, gt=0)
+    # Each tenant's own daily share of the estimated spend (M8.3); None = no per-tenant cap,
+    # only daily_budget_usd for everyone together.
+    tenant_daily_budget_usd: float | None = Field(default=None, gt=0)
 
     # Paid-tier prices, used to estimate cost even on the free tier, so the budget cap
     # already works when billing is switched on. Re-check them when prices_checked_on is old.
