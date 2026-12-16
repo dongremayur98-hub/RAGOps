@@ -30,6 +30,9 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from langgraph.errors import GraphRecursionError
+
+from ragops.agents.budget import AgentBudgetExceededError
 from ragops.agents.graph import build_agent_graph
 from ragops.agents.router import is_complex
 from ragops.answer_cache import AnswerCache, answer_cache_key, config_fingerprint
@@ -748,8 +751,17 @@ class RagService:
 
         started = time.perf_counter()
         graph = build_agent_graph(settings, search, self.generate_json, answer)
-        state = graph.invoke({"question": question})
-        stage_seconds["agent"] = time.perf_counter() - started
+        try:
+            state = graph.invoke(
+                {"question": question}, {"recursion_limit": settings.agent_recursion_limit}
+            )
+        except GraphRecursionError as error:  # a loop the other bounds missed
+            raise AgentBudgetExceededError("steps") from error
+        except AgentBudgetExceededError as error:
+            logger.warning("agent budget exceeded", extra={"fields": {"limit": error.limit}})
+            raise
+        finally:
+            stage_seconds["agent"] = time.perf_counter() - started
         answer_found = dataclasses.replace(
             state["answer"],
             input_tokens=state["input_tokens"],
@@ -770,6 +782,7 @@ class RagService:
                     "rewrites": state["rewrites"],
                     "llm_calls": state["llm_calls"],
                     "uncited_sub_questions": len(state["uncited"]),
+                    "budget_stop": state["budget_stop"],
                 }
             },
         )

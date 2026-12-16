@@ -229,6 +229,22 @@ def test_unexpected_errors_reveal_nothing(fake_service, auth_headers, monkeypatc
     assert response.json()["error"]["request_id"]
 
 
+# A question over the agent's budget is a clear 422, not a 500 (M7.3).
+def test_an_over_budget_agent_question_is_a_clear_error(fake_service, auth_headers, monkeypatch):
+    from ragops.agents.budget import AgentBudgetExceededError
+
+    def over_budget(*args, **kwargs):
+        raise AgentBudgetExceededError("cost")
+
+    monkeypatch.setattr(fake_service, "chat", over_budget)
+    with TestClient(create_app(fake_service), headers=auth_headers("viewer")) as client:
+        response = client.post("/chat", json={"question": "Compare A and B?"})
+
+    assert response.status_code == 422
+    assert response.json()["error"]["code"] == "agent_budget_exceeded"
+    assert "cost" in response.json()["error"]["message"]
+
+
 # No login until Phase 5, so the API must only listen on this machine.
 # Only the Docker image sets RAGOPS_API_HOST (to 0.0.0.0, inside the container).
 def test_the_api_listens_on_localhost_only_by_default():

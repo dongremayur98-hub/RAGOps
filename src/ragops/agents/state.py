@@ -23,5 +23,6 @@ class AgentState(TypedDict, total=False):
     input_tokens: Annotated[int, operator.add]
     output_tokens: Annotated[int, operator.add]
     cost_usd: Annotated[float, operator.add]
+    budget_stop: str  # the limit that ended exploring early ("" when none did)
     answer: Answer  # from synthesize
     uncited: list[int]  # answered sub-questions whose evidence the answer doesn't cite
