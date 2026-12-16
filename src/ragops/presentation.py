@@ -28,6 +28,11 @@ ABSTAIN_MESSAGES = {
     ),
 }
 
+# How a passage that isn't plain page text is labelled next to its citation (P6).
+KIND_LABELS = {"ocr": "scanned page", "table": "table", "figure": "figure"}
+# The most thumbnails one answer shows.
+MAX_THUMBNAILS = 3
+
 # Errors whose message was written for users, so it can be shown as it is.
 _USER_FACING_ERRORS = (InvalidFileError, InvalidQuestionError, IngestionError)
 
@@ -43,20 +48,52 @@ def answer_lines(answer: Answer) -> list[str]:
 
 
 # One line per cited source: its id, file and page (section for DOCX and Markdown).
+# A table, figure or scanned page adds its kind: "S2: p15.pdf, page 29, table".
 def source_lines(answer: Answer) -> list[str]:
     lines = []
     for citation in answer.citations:
         location = f"{location_noun(citation.filename)} {citation.page_number}"
-        lines.append(f"{citation.source_id}: {citation.filename}, {location}")
+        line = f"{citation.source_id}: {citation.filename}, {location}"
+        label = KIND_LABELS.get(_source_kind(answer, citation.source_id))
+        if label is not None:
+            line += f", {label}"
+        lines.append(line)
     return lines
+
+
+# The kind of the passage a source id ("S2") names, or None when the answer has no sources
+# (a stored answer).
+def _source_kind(answer, source_id: str) -> str | None:
+    sources = getattr(answer, "sources", None) or []
+    position = int(source_id.removeprefix("S")) - 1
+    if 0 <= position < len(sources):
+        return getattr(sources[position], "kind", "text")
+    return None
+
+
+# The assets of the answer's citations that have a picture to show, once each, in citation
+# order, at most MAX_THUMBNAILS: (source id, asset id) pairs.
+def cited_assets(answer: Answer) -> list[tuple[str, str]]:
+    pairs = []
+    seen = set()
+    for citation in answer.citations:
+        asset_id = getattr(citation, "asset_id", None)
+        if asset_id is None or asset_id in seen:
+            continue
+        seen.add(asset_id)
+        pairs.append((citation.source_id, asset_id))
+    return pairs[:MAX_THUMBNAILS]
 
 
 # The heading of one retrieved chunk in the context inspector.
 def context_heading(position: int, chunk: RetrievedChunk) -> str:
-    return (
+    heading = (
         f"S{position + 1} · {chunk.filename} · {location_noun(chunk.filename)} {chunk.page_number}"
-        f" · similarity {chunk.similarity:.3f}"
     )
+    label = KIND_LABELS.get(getattr(chunk, "kind", "text"))
+    if label is not None:
+        heading += f" · {label}"
+    return heading + f" · similarity {chunk.similarity:.3f}"
 
 
 # The most of a failure reason the document list shows; a raw API error can be ~1,000 chars.

@@ -1,6 +1,7 @@
 """Tests for the UI's pure formatting helpers (no Streamlit needed)."""
 
 from dataclasses import replace
+from types import SimpleNamespace
 
 import httpx
 
@@ -9,7 +10,10 @@ from ragops.ingestion.validation import InvalidFileError
 from ragops.models import Answer, AnswerSentence, Citation, DocumentRecord
 from ragops.presentation import (
     ABSTAIN_MESSAGES,
+    MAX_THUMBNAILS,
     answer_lines,
+    cited_assets,
+    context_heading,
     document_line,
     friendly_error,
     source_lines,
@@ -77,6 +81,41 @@ def test_markdown_and_html_in_a_sentence_are_kept_literally():
 
 def test_source_lines_show_file_and_page():
     assert source_lines(make_answer()) == ["S1: leave.pdf, page 4"]
+
+
+# A table, figure or scanned page says so next to its citation and in the context inspector,
+# and its asset is offered as a thumbnail once (P6).
+def test_tables_and_figures_are_labelled_and_offered_as_thumbnails():
+    table = SimpleNamespace(
+        kind="table", asset_id="a1", filename="p15.pdf", page_number=29, similarity=0.81
+    )
+    text = SimpleNamespace(kind="text", asset_id=None, filename="p15.pdf", page_number=4)
+    answer = SimpleNamespace(
+        citations=[
+            Citation("S1", "d:4:0", "d", "p15.pdf", "P15", 4),
+            Citation("S2", "d:29:1", "d", "p15.pdf", "P15", 29, asset_id="a1"),
+            Citation("S3", "d:29:2", "d", "p15.pdf", "P15", 29, asset_id="a1"),
+        ],
+        sources=[text, table, table],
+    )
+
+    assert source_lines(answer) == [
+        "S1: p15.pdf, page 4",
+        "S2: p15.pdf, page 29, table",
+        "S3: p15.pdf, page 29, table",
+    ]
+    assert context_heading(1, table) == "S2 · p15.pdf · page 29 · table · similarity 0.810"
+    assert cited_assets(answer) == [("S2", "a1")]
+
+
+def test_thumbnails_are_capped():
+    citations = []
+    for number in range(1, MAX_THUMBNAILS + 3):
+        citations.append(Citation(f"S{number}", "c", "d", "a.pdf", "A", 1, asset_id=f"a{number}"))
+
+    shown = cited_assets(SimpleNamespace(citations=citations, sources=[]))
+
+    assert [source_id for source_id, _ in shown] == ["S1", "S2", "S3"][:MAX_THUMBNAILS]
 
 
 # A Word or Markdown file is cited by section, and its size is counted in sections.

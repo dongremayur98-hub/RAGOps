@@ -15,6 +15,7 @@ import httpx
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 from ragops.api.schemas import (
+    AssetOut,
     ChatOut,
     ConversationDetailOut,
     ConversationOut,
@@ -62,9 +63,13 @@ class RagOpsClient:
 
     # Sends one request and returns the decoded JSON body, or raises ApiError.
     def _request(self, method: str, path: str, **kwargs):
+        return self._send(method, path, **kwargs).json()
+
+    # Sends one request and returns the successful response, or raises ApiError.
+    def _send(self, method: str, path: str, **kwargs) -> httpx.Response:
         response = self.http.request(method, path, **kwargs)
         if response.is_success:
-            return response.json()
+            return response
         try:
             error = response.json()["error"]
             code, message = error["code"], error["message"]
@@ -102,6 +107,15 @@ class RagOpsClient:
         data = {} if document_id is None else {"document_id": document_id}
         files = {"file": (filename, content, "application/octet-stream")}
         return UploadOut.model_validate(self._request("POST", "/documents", files=files, data=data))
+
+    # A document's tables, figures and scanned pages (M6.4).
+    def list_assets(self, document_id: str) -> list[AssetOut]:
+        items = self._request("GET", f"/documents/{document_id}/assets")
+        return [AssetOut.model_validate(item) for item in items]
+
+    # An asset's PNG bytes, for a thumbnail.
+    def asset_image(self, asset_id: str) -> bytes:
+        return self._send("GET", f"/assets/{asset_id}/image").content
 
     def get_job(self, job_id: str) -> JobOut:
         return JobOut.model_validate(self._request("GET", f"/jobs/{job_id}"))

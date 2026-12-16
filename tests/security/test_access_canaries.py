@@ -176,6 +176,7 @@ def test_the_api_shows_nothing_forbidden(world, fake_service, auth_headers, leak
             for method, path in [
                 ("GET", f"/documents/{document_id}"),
                 ("GET", f"/documents/{document_id}/jobs"),
+                ("GET", f"/documents/{document_id}/assets"),
             ]:
                 response = client.request(method, path)
                 assert response.status_code == 404, (caller_name, path)
