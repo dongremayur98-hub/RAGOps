@@ -46,6 +46,7 @@ from ragops.ingestion.pipeline import (
     register_upload,
     settings_chunker_id,
 )
+from ragops.injection import injection_signals
 from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import (
     AclEntry,
@@ -591,6 +592,7 @@ class RagService:
                 )
                 stage_seconds["expand_context"] = time.perf_counter() - started
 
+            injection = _injection_report(asked, context)
             started = time.perf_counter()
             answer = answer_question(question, context, self.settings, self.generate_json)
             stage_seconds["answer"] = time.perf_counter() - started
@@ -607,6 +609,7 @@ class RagService:
                     answer,
                     stage_seconds,
                     self.settings,
+                    injection,
                 )
             )
             self._audit(
@@ -823,6 +826,26 @@ def _add_seconds(stage_seconds: dict[str, float], stage: str, started: float) ->
     stage_seconds[stage] = stage_seconds.get(stage, 0.0) + time.perf_counter() - started
 
 
+# Which injection patterns the question and each chunk sent to the model match (M5.5). A
+# match is logged by pattern name and chunk id, never text; it changes nothing else.
+def _injection_report(question: str, context: list[RetrievedChunk]) -> dict:
+    flagged_chunk_ids = []
+    chunk_signals = set()
+    for chunk in context:
+        signals = injection_signals(chunk.text)
+        if signals:
+            flagged_chunk_ids.append(chunk.chunk_id)
+            chunk_signals.update(signals)
+    report = {
+        "question": injection_signals(question),
+        "chunk_signals": sorted(chunk_signals),
+        "flagged_chunk_ids": flagged_chunk_ids,
+    }
+    if report["question"] or flagged_chunk_ids:
+        logger.warning("possible prompt injection", extra={"fields": report})
+    return report
+
+
 # A query's audit details: the documents searched (when filtered), retrieved and, for an
 # answer, cited, by id; never the question or any text.
 def _query_details(
@@ -863,6 +886,7 @@ def _trace_record(
     answer,
     stage_seconds,
     settings,
+    injection,
 ):
     retrieved_entries = []
     for chunk in retrieved:
@@ -895,6 +919,7 @@ def _trace_record(
         "output_tokens": answer.output_tokens,
         "cost_usd": answer.cost_usd,
         "stage_seconds": {name: round(value, 4) for name, value in stage_seconds.items()},
+        "injection_signals": injection,
     }
     if settings.trace_masked_questions:
         record["question_masked"] = redact_pii(question)
