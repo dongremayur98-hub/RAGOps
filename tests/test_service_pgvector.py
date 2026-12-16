@@ -96,3 +96,30 @@ def test_a_new_version_replaces_the_old_one(pg_service, make_pdf):
     assert pg_service.vector_index.count(document_id, document_id) == 0
     retrieved = pg_service.retrieve(OPERATOR, FORM_TEXT)[0]
     assert [chunk.text for chunk in retrieved] == [FORM_TEXT]
+
+
+# The backup of a database holding real rows (documents, chunks with vectors, a conversation)
+# restores completely: rows, schema revision, pgvector and row-level security. Needs pg_dump
+# and pg_restore of the server's major version on PATH (CI installs them).
+def test_a_backup_of_this_database_restores_completely(pg_service, make_pdf):
+    import os
+
+    from ragops.db.restore_check import check_restore
+
+    pg_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT], filename="leave.pdf"), "leave.pdf")
+    pg_service.chat(OPERATOR, LEAVE_TEXT)
+
+    problems, counts = check_restore(os.environ["RAGOPS_TEST_DATABASE_URL"])
+
+    assert problems == []
+    assert counts["documents"] == 1 and counts["chunks"] > 0 and counts["messages"] == 2
+
+
+# A restore that produces nothing readable is an error, never a pass.
+def test_a_restore_that_produces_nothing_fails_loudly(pg_service):
+    import os
+
+    from ragops.db.restore_check import RestoreCheckError, check_restore
+
+    with pytest.raises(RestoreCheckError, match="could not be read"):
+        check_restore(os.environ["RAGOPS_TEST_DATABASE_URL"], pg_restore="true")

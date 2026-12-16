@@ -43,6 +43,16 @@ jobs:
       - name: Install dependencies exactly as locked
         run: uv sync --locked
 
+      # pg_dump and pg_restore of the server's version (17), for the restore-check tests: a
+      # client older than the server refuses to dump it. The runner image knows the PostgreSQL
+      # apt repository; this adds it and installs the client only, no server.
+      - name: Install the PostgreSQL 17 client tools
+        run: |
+          sudo /usr/share/postgresql-common/pgdg/apt.postgresql.org.sh -y
+          sudo apt-get install -y --no-install-recommends postgresql-client-17
+          /usr/lib/postgresql/17/bin/pg_dump --version
+          echo "/usr/lib/postgresql/17/bin" >> "$GITHUB_PATH"
+
       - name: Lint
         run: uv run ruff check .
 
