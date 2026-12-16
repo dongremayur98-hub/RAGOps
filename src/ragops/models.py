@@ -159,6 +159,22 @@ class UserRecord:
 
 
 @dataclass(frozen=True)
+class AuditRecord:
+    """One audit event (M5.4): ids, counts and flags only, never text."""
+
+    id: str
+    tenant_id: str
+    actor_user_id: str | None  # None: a worker, or a login for an unknown email
+    action: str  # such as document.upload, query, login
+    resource_type: str | None
+    resource_id: str | None
+    outcome: str  # success, denied or failure
+    request_id: str | None  # the API request's X-Request-ID; None for scripts and workers
+    details: dict
+    created_at: str  # ISO 8601 time in UTC
+
+
+@dataclass(frozen=True)
 class GroupRecord:
     """A department, with the ids of its members."""
 

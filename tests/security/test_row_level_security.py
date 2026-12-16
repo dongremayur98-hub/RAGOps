@@ -16,6 +16,7 @@ from sqlalchemy.exc import DBAPIError
 from ragops.auth.access import AccessContext
 from ragops.config import Settings
 from ragops.db.app_role import grant_statements
+from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.engine import create_db_engine
@@ -89,6 +90,7 @@ def make_service(engine, tmp_path, fake_embedder, fake_llm) -> RagService:
         jobs=JobQueue(engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(engine),
         users=UserRepository(engine),
+        audit=AuditLog(engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
@@ -203,16 +205,22 @@ def test_the_worker_scope_opens_only_the_job_queue(
     assert documents == 0
 
 
-# The app's role changes rows, never the schema or the migration record.
+# The app's role changes rows, never the schema, the migration record or the audit log.
 def test_the_app_role_cannot_change_the_schema(databases):
     for statement in (
         "DROP TABLE documents",
         "ALTER TABLE documents DISABLE ROW LEVEL SECURITY",
         "DROP POLICY tenant_isolation ON documents",
         "UPDATE alembic_version SET version_num = 'old'",
+        "ALTER TABLE audit_events DISABLE TRIGGER audit_events_insert_only",
     ):
         with pytest.raises(DBAPIError):
             with databases.app.begin() as connection:
+                connection.execute(text(statement))
+    for statement in ("UPDATE audit_events SET outcome = 'failure'", "DELETE FROM audit_events"):
+        with pytest.raises(DBAPIError, match="permission denied"):
+            with databases.app.begin() as connection:
+                connection.execute(SET_TENANT, {"tenant_id": DEFAULT_TENANT_ID})
                 connection.execute(text(statement))
 
 

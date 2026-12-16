@@ -157,6 +157,19 @@ class Settings(BaseSettings):
     jwt_secret: SecretStr | None = Field(default=None, min_length=32)
     access_token_minutes: int = Field(default=30, ge=1, le=24 * 60)
 
+    # Rate limits (M5.4): requests a minute, with bursts up to the same number. Over the
+    # limit the API answers 429 with Retry-After. Counted in each API process's memory.
+    chat_requests_per_minute_per_user: int = Field(default=20, ge=1)
+    # All users of one tenant together, so one tenant can't use up the shared Gemini quota.
+    chat_requests_per_minute_per_tenant: int = Field(default=200, ge=1)
+    uploads_per_minute_per_user: int = Field(default=30, ge=1)
+    # Login attempts for one email in one tenant, which slows password guessing.
+    login_attempts_per_minute_per_account: int = Field(default=10, ge=1)
+    # Debugging only: traces also hold the question with emails, phone, card and Social
+    # Security numbers and IP addresses masked (redaction.py). Names and other text stay, so
+    # it is off by default and must stay off for private documents.
+    trace_masked_questions: bool = False
+
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")
     def check_chunk_overlap_is_smaller_than_chunk_size(self):

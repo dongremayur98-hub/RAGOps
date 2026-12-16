@@ -2,6 +2,7 @@
 
 from ragops.auth.access import operator_access
 from ragops.config import Settings
+from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.jobs import JobQueue
@@ -44,6 +45,7 @@ def test_service_ingests_through_the_pipeline(tmp_path, make_pdf, fake_embedder,
         jobs=JobQueue(sqlite_engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(sqlite_engine),
         users=UserRepository(sqlite_engine),
+        audit=AuditLog(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),

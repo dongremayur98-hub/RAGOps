@@ -11,7 +11,9 @@ Once, as the database owner (an administrator's job):
     uv run python -m ragops.db.app_role ragops_app | psql "<owner's database URL>"
 
 then point RAGOPS_DATABASE_URL at ragops_app. The default privileges cover tables that
-later migrations (run by the same owner) create.
+later migrations (run by the same owner) create. Run the statements again after migrating
+to a newer schema: they are safe to repeat, and they take UPDATE and DELETE on the audit log
+(migration 0006) back from the role, which the default privileges would have given it.
 """
 
 import argparse
@@ -21,8 +23,9 @@ import re
 _ROLE_NAME = re.compile(r"[a-z_][a-z0-9_]{0,62}")
 
 
-# The statements that let the role read and change rows of every table, and the schema
-# version only read. Raises ValueError for a name that isn't a plain identifier.
+# The statements that let the role read and change rows of every table, but only read the
+# schema version and only add to the audit log. Raises ValueError for a name that isn't a
+# plain identifier.
 def grant_statements(role: str) -> list[str]:
     if not _ROLE_NAME.fullmatch(role):
         raise ValueError(f"{role!r} is not a plain lowercase role name")
@@ -30,6 +33,7 @@ def grant_statements(role: str) -> list[str]:
         f"GRANT USAGE ON SCHEMA public TO {role}",
         f"GRANT SELECT, INSERT, UPDATE, DELETE ON ALL TABLES IN SCHEMA public TO {role}",
         f"REVOKE INSERT, UPDATE, DELETE ON alembic_version FROM {role}",
+        f"REVOKE UPDATE, DELETE, TRUNCATE ON audit_events FROM {role}",
         f"GRANT USAGE, SELECT ON ALL SEQUENCES IN SCHEMA public TO {role}",
         "ALTER DEFAULT PRIVILEGES IN SCHEMA public"
         f" GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO {role}",

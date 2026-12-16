@@ -160,6 +160,7 @@ def fake_llm():
 @pytest.fixture
 def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
     from ragops.config import Settings
+    from ragops.db.audit import AuditLog
     from ragops.db.conversations import ConversationRepository
     from ragops.db.documents import DocumentRepository
     from ragops.db.jobs import JobQueue
@@ -186,6 +187,7 @@ def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
         jobs=JobQueue(sqlite_engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(sqlite_engine),
         users=UserRepository(sqlite_engine),
+        audit=AuditLog(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),

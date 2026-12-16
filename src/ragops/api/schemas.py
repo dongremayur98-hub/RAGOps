@@ -181,3 +181,17 @@ class GroupOut(Record):
     id: str
     name: str
     member_ids: list[str]
+
+
+class AuditEventOut(Record):
+    """One audit event (M5.4): ids, counts and flags, never text."""
+
+    id: str
+    actor_user_id: str | None
+    action: str
+    resource_type: str | None
+    resource_id: str | None
+    outcome: str
+    request_id: str | None
+    details: dict
+    created_at: str
