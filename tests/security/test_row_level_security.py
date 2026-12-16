@@ -100,7 +100,7 @@ def make_service(engine, tmp_path, fake_embedder, fake_llm) -> RagService:
 
 
 # Two tenants, each with a user in a group, a document shared with that group, its chunks,
-# a job and a chat: a row in every tenant-scoped table.
+# a job, a chat and a rating of its answer: a row in every tenant-scoped table.
 def seed(service, make_pdf, make_canary):
     canaries = {}
     callers = {}
@@ -116,7 +116,8 @@ def seed(service, make_pdf, make_canary):
         service.set_acl(access, document.id, [AclEntry("group", group.id, "read")])
         table = AssetDraft(str(uuid.uuid4()), "table", 1, None, None, "| a |", None, None, "test")
         service.assets.replace_for_version(tenant_id, document.id, document.version_id, [table])
-        service.chat(access, text_of_document)
+        _conversation, answer, _seconds = service.chat(access, text_of_document)
+        service.rate_answer(access, answer.trace_id, "up")
         callers[name] = SimpleNamespace(access=access, text=text_of_document, document=document)
     return canaries, callers
 
