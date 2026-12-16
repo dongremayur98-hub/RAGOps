@@ -18,6 +18,7 @@ refused document access are recorded in the insert-only audit log (db/audit.py),
 A purge also removes the purged document's traces from stored answers.
 """
 
+import dataclasses
 import functools
 import hashlib
 import logging
@@ -29,6 +30,8 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ragops.agents.graph import build_agent_graph
+from ragops.agents.router import is_complex
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError, AssetRepository
@@ -613,24 +616,32 @@ class RagService:
             if history:
                 question = self._standalone(question, history, stage_seconds)
             scope = self._search_scope(access, document_ids)
-            retrieved, retrieve_seconds = self._retrieve_in(scope, question)
-            stage_seconds.update(retrieve_seconds)
+            route = "single_pass"
+            if self.settings.agent_mode == "always" or (
+                self.settings.agent_mode == "auto" and is_complex(question)
+            ):
+                route = "agent"
+                answer, retrieved = self._agent_answer(scope, question, stage_seconds)
+                context = retrieved
+            else:
+                retrieved, retrieve_seconds = self._retrieve_in(scope, question)
+                stage_seconds.update(retrieve_seconds)
 
-            context = retrieved
-            if self.settings.context_expansion == "neighbors":
+                context = retrieved
+                if self.settings.context_expansion == "neighbors":
+                    started = time.perf_counter()
+                    context = expand_with_neighbors(
+                        retrieved,
+                        lambda chunk_ids: self.vector_index.get_chunks(chunk_ids, scope),
+                    )
+                    stage_seconds["expand_context"] = time.perf_counter() - started
+
                 started = time.perf_counter()
-                context = expand_with_neighbors(
-                    retrieved, lambda chunk_ids: self.vector_index.get_chunks(chunk_ids, scope)
+                answer = answer_question(
+                    question, context, self.settings, self.generate_json, self._load_image()
                 )
-                stage_seconds["expand_context"] = time.perf_counter() - started
-
+                stage_seconds["answer"] = time.perf_counter() - started
             injection = _injection_report(asked, context)
-            started = time.perf_counter()
-            load_image = self._figure_image if self.settings.attach_figure_images else None
-            answer = answer_question(
-                question, context, self.settings, self.generate_json, load_image
-            )
-            stage_seconds["answer"] = time.perf_counter() - started
 
             answer = _with_trace_id(answer, trace_id)
             self.traces.write(
@@ -645,6 +656,7 @@ class RagService:
                     stage_seconds,
                     self.settings,
                     injection,
+                    route,
                 )
             )
             self._audit(
@@ -664,6 +676,57 @@ class RagService:
             return answer, retrieved, stage_seconds
         finally:
             trace_id_var.reset(token)
+
+    # The figure loader for the answer step, when pictures are attached (M6.3).
+    def _load_image(self):
+        return self._figure_image if self.settings.attach_figure_images else None
+
+    # Answers a complex question with the agent (P7). Every search runs in the caller's
+    # resolved scope, so the agent can only find what the caller may read. Returns the answer,
+    # carrying the whole agent's usage, and every chunk the searches returned, best first.
+    def _agent_answer(
+        self, scope: SearchScope, question: str, stage_seconds: dict
+    ) -> tuple[Answer, list[RetrievedChunk]]:
+        settings = self.settings
+        load_image = self._load_image()
+
+        def search(query: str) -> list[RetrievedChunk]:
+            retrieved, seconds = self._retrieve_in(scope, query)
+            for stage, value in seconds.items():
+                stage_seconds[stage] = stage_seconds.get(stage, 0.0) + value
+            return retrieved
+
+        def answer(text, context, generate_json):
+            return answer_question(text, context, settings, generate_json, load_image)
+
+        started = time.perf_counter()
+        graph = build_agent_graph(settings, search, self.generate_json, answer)
+        state = graph.invoke({"question": question})
+        stage_seconds["agent"] = time.perf_counter() - started
+        answer_found = dataclasses.replace(
+            state["answer"],
+            input_tokens=state["input_tokens"],
+            output_tokens=state["output_tokens"],
+            cost_usd=state["cost_usd"],
+        )
+        retrieved = {}
+        for chunks in state["found"]:
+            for chunk in chunks:
+                retrieved.setdefault(chunk.chunk_id, chunk)
+        best_first = sorted(retrieved.values(), key=lambda chunk: chunk.similarity, reverse=True)
+        logger.info(
+            "agent answered",
+            extra={
+                "fields": {
+                    "sub_questions": len(state["sub_questions"]),
+                    "searches": state["tool_calls"],
+                    "rewrites": state["rewrites"],
+                    "llm_calls": state["llm_calls"],
+                    "uncited_sub_questions": len(state["uncited"]),
+                }
+            },
+        )
+        return answer_found, best_first
 
     # Finds the best retrieval_top_k chunks for a question with the configured strategy, best
     # first, and returns how long each stage took. Every chunk carries its cosine similarity
@@ -931,6 +994,7 @@ def _trace_record(
     stage_seconds,
     settings,
     injection,
+    route="single_pass",
 ):
     retrieved_entries = []
     for chunk in retrieved:
@@ -951,6 +1015,7 @@ def _trace_record(
         "query_transform": settings.query_transform,
         "query_prompt_version": QUERY_TRANSFORM_PROMPT_VERSION,
         "context_expansion": settings.context_expansion,
+        "route": route,  # single_pass or agent (P7)
         "retrieved": retrieved_entries,
         "answer_found": answer.answer_found,
         "abstain_reason": answer.abstain_reason,

@@ -183,6 +183,8 @@ sequenceDiagram
   API-->>U: response
 ```
 
+**The agent for complex questions** (P7, [ADR-0019](adr/0019-agent-for-complex-questions.md), `src/ragops/agents/`). With `agent_mode` `auto`, `agents/router.py` (a free keyword check) sends comparison and multi-part questions to a LangGraph graph; `always` sends every question; `off` (the default) none. The graph, built per question from injected parts: *decompose* (one JSON call, at most `agent_max_sub_questions`) → *retrieve* (each pending sub-question through the service's retrieval bound to the caller's resolved scope, at most `agent_max_tool_calls` searches) → *grade* (no call when the best passage is under `min_similarity_to_answer`; otherwise one call per sub-question that also sees the facts already found and may suggest the next query, which is how a second hop names what the first found) → *rewrite* and retrieve again (at most `agent_max_rewrites` rounds) → *synthesize* (the single-pass answer step on the results merged by taking turns) → *validate* (every citation is a chunk the agent's searches returned; uncited answered sub-questions are counted). The answer carries the whole agent's usage; traces record `route`.
+
 ## 5. Components and boundaries
 
 | Component | Owns | Libraries | Must never |
@@ -320,5 +322,5 @@ Each phase adds only what it builds. Planned modules:
 - **P4 (built):** `db/` with Alembic `migrations/` (M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` and `storage/pg_vector_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `api/` and `db/conversations.py` (M4.4), `api_client.py` and `ingestion/sections.py` (M4.5).
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/assets.py` (M6.1 scanned pages, M6.2 tables, M6.3 figures; M6.4 `list_assets` and `asset_image` in `service.py`, the asset routes, thumbnails), `pdf_parser.find_tables`, `pdf_parser.find_figures`, `chunking.table_chunks` and `chunking.figure_chunks`, `db/assets.py` and migration 0007, `providers/gemini.py` `read_image_json`, `scripts/make_scanned_subset.py`.
-- **P7:** `agents/` (state, nodes, graph, budgets).
+- **P7:** `agents/` (M7.2: `state.py`, `nodes.py`, `graph.py`, `router.py`; budgets follow in M7.3).
 - **P8:** `observability/` (tracing, costs), caching, rate limits, `Dockerfile`, `docs/runbook.md`.

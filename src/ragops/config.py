@@ -95,6 +95,16 @@ class Settings(BaseSettings):
     # "neighbors": each chunk sent to the LLM also holds the chunks before and after it on
     # its page. Changes what the model sees, not what retrieval finds.
     context_expansion: Literal["none", "neighbors"] = "none"
+    # Agentic RAG (P7). "auto": comparison and multi-part questions (agents/router.py) go to
+    # the LangGraph agent, the rest to the single-pass pipeline; "always": every question.
+    # Off until the multi-hop subset shows a gain. The agent splits a question into at most
+    # agent_max_sub_questions, searches each (at most agent_max_tool_calls searches, one
+    # query embedding each), grades the evidence (one LLM call per sub-question with any
+    # good passage), retries what is missing at most agent_max_rewrites times, then answers.
+    agent_mode: Literal["off", "auto", "always"] = "off"
+    agent_max_sub_questions: int = Field(default=3, ge=1, le=5)
+    agent_max_rewrites: int = Field(default=1, ge=0, le=3)
+    agent_max_tool_calls: int = Field(default=6, ge=1, le=20)
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)
