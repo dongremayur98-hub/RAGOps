@@ -63,6 +63,40 @@ def make_pdf(tmp_path):
     return make
 
 
+# Gives tests a function that writes a one-page PDF with a paragraph, a caption line and a
+# table drawn with ruling lines (as most printed tables are), for table detection (P6).
+@pytest.fixture
+def make_table_pdf(tmp_path):
+    def make(header, rows, caption="Table 1. Leave by years of service", filename="table.pdf"):
+        document = pymupdf.open()
+        page = document.new_page()
+        page.insert_text((72, 72), "Employees earn leave as shown in the table below.")
+        left, top, column_width, row_height = 72, 150, 140, 22
+        page.insert_text((left, top - 10), caption)
+        all_rows = [header] + rows
+        for row_number, cells in enumerate(all_rows):
+            for column_number, cell in enumerate(cells):
+                position = (
+                    left + column_number * column_width + 4,
+                    top + row_number * row_height + 15,
+                )
+                page.insert_text(position, cell, fontsize=10)
+        right = left + column_width * len(header)
+        bottom = top + row_height * len(all_rows)
+        for row_number in range(len(all_rows) + 1):
+            y = top + row_number * row_height
+            page.draw_line((left, y), (right, y))
+        for column_number in range(len(header) + 1):
+            x = left + column_number * column_width
+            page.draw_line((x, top), (x, bottom))
+        path = tmp_path / filename
+        document.save(path)
+        document.close()
+        return path
+
+    return make
+
+
 # Gives tests a function that writes a small Word file. blocks are ("heading", level, text),
 # ("paragraph", text) or ("table", [[cell, ...], ...]), written in order.
 @pytest.fixture

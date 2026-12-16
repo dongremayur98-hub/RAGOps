@@ -1,6 +1,7 @@
 """Tests for the evaluation runner (M2.5) with real storage and fake Gemini parts."""
 
 import json
+from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
@@ -13,7 +14,7 @@ from ragops.evaluation.answer_judges import (
     GroundingVerdict,
     PairCheck,
 )
-from ragops.evaluation.golden import GoldenItem, write_golden_items
+from ragops.evaluation.golden import GoldenItem, load_golden_items, write_golden_items
 from ragops.evaluation.judge_cache import JudgeCache
 from ragops.evaluation.runner import (
     EvalConfig,
@@ -253,3 +254,21 @@ def test_resume_refuses_a_changed_config(indexed_service, dataset, tmp_path):
         run_evaluation(
             config(dataset), service=indexed_service, runs_dir=tmp_path, resume_folder=first.folder
         )
+
+
+# Every committed config loads, resolves its settings and names a dataset that exists, so a
+# typo fails here rather than at the start of a paid run.
+@pytest.mark.parametrize("config_path", sorted(Path("eval/configs").glob("*.toml")), ids=str)
+def test_every_committed_config_is_valid(config_path):
+    config = load_config(config_path)
+
+    # What the environment supplies for the configs that need it (Cohere, PostgreSQL).
+    base = Settings(
+        _env_file=None,
+        gemini_api_key="fake-key",
+        cohere_api_key="fake-key",
+        database_url="postgresql+psycopg://ragops@localhost/ragops",
+    )
+    resolve_settings(base, config.settings)
+    assert load_golden_items(config.dataset)
+    assert select_items(load_golden_items(config.dataset), config.split)

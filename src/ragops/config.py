@@ -120,6 +120,11 @@ class Settings(BaseSettings):
     ocr_scanned_pages: bool = False
     max_ocr_pages_per_document: int = Field(default=50, ge=1)
     page_image_dpi: int = Field(default=150, ge=72, le=300)
+    # Tables found by PyMuPDF become table assets and Markdown table chunks (header repeated
+    # in each piece of a long table), next to the page's text chunks. Local, no API calls,
+    # but about half a second a page. It changes which chunks exist, so the chunker id (and
+    # the collection name) gets "-tables".
+    extract_tables: bool = False
 
     # Limits on what users can send.
     max_upload_mb: int = Field(default=25, gt=0)

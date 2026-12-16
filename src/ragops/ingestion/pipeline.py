@@ -23,8 +23,13 @@ from ragops.auth.access import AccessContext
 from ragops.config import Settings
 from ragops.db.assets import AssetDraft, AssetRepository
 from ragops.db.documents import DocumentRepository
-from ragops.ingestion.assets import label_ocr_chunks, transcribe_scanned_pages, transcribed_pages
-from ragops.ingestion.chunking import chunk_pages, chunker_id
+from ragops.ingestion.assets import (
+    extract_table_assets,
+    label_ocr_chunks,
+    transcribe_scanned_pages,
+    transcribed_pages,
+)
+from ragops.ingestion.chunking import chunk_pages, chunker_id, table_chunks
 from ragops.ingestion.cleaning import clean_text
 from ragops.ingestion.pdf_parser import (
     MARKDOWN_PARSER_VERSION,
@@ -155,6 +160,10 @@ def _run_stages(
             )
         empty_pages = sum(1 for page in cleaned_pages if not page.text)
         stage_seconds["ocr"] = time.perf_counter() - started
+    if file_suffix(record.filename) == ".pdf" and settings.extract_tables:
+        started = time.perf_counter()
+        drafts.extend(extract_table_assets(stored_path, settings))
+        stage_seconds["tables"] = time.perf_counter() - started
     if assets is not None:
         _store_assets(record, drafts, assets, file_store)
 
@@ -211,11 +220,17 @@ def parser_version(settings: Settings, filename: str) -> str:
 
 
 # What ran besides the parser, recorded after its version: "+ocr" when scanned pages were
-# transcribed. The models are recorded on each asset (produced_by).
+# transcribed, "+tables" when tables were extracted. The models and methods are recorded on
+# each asset (produced_by).
 def extraction_suffix(settings: Settings, filename: str) -> str:
     if file_suffix(filename) != ".pdf":
         return ""
-    return "+ocr" if settings.ocr_scanned_pages else ""
+    suffix = ""
+    if settings.ocr_scanned_pages:
+        suffix += "+ocr"
+    if settings.extract_tables:
+        suffix += "+tables"
+    return suffix
 
 
 # Stores a version's assets: images in its folder of the file store, rows in the database
@@ -233,9 +248,12 @@ def _store_assets(
     assets.replace_for_version(record.tenant_id, record.id, record.version_id, drafts)
 
 
-# The chunker id of the configured chunking setup, for example "sentence-512-64".
+# The chunker id of the configured chunking setup, for example "sentence-512-64", or
+# "sentence-512-64-tables" when table chunks are added (another set of chunks, so another
+# collection).
 def settings_chunker_id(settings: Settings) -> str:
-    return chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
+    base = chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
+    return base + "-tables" if settings.extract_tables else base
 
 
 # Reads a stored original with the parser its type needs (for a PDF, the one the configured
@@ -295,13 +313,29 @@ def make_chunks(
 
 
 # A version's chunks: its pages' text chunks, with those of transcribed scanned pages marked
-# "ocr" and pointing at their page image. assets are AssetDrafts during ingestion, or the
-# stored AssetRecords when a version is re-chunked (scripts/reindex.py).
+# "ocr" and pointing at their page image, then (with extract_tables) each page's table
+# chunks after its text chunks. assets are AssetDrafts during ingestion, or the stored
+# AssetRecords when a version is re-chunked (scripts/reindex.py).
 def chunks_with_assets(
     record: DocumentRecord, title: str, pages: list[PageText], assets: list, settings: Settings
 ) -> list[Chunk]:
     chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
-    return label_ocr_chunks(chunks, transcribed_pages(assets))
+    chunks = label_ocr_chunks(chunks, transcribed_pages(assets))
+    if not settings.extract_tables:
+        return chunks
+    next_index = {}
+    for chunk in chunks:  # a page's text chunks come in order, so the last one counts
+        next_index[chunk.page_number] = chunk.chunk_index + 1
+    tables = [asset for asset in assets if asset.kind == "table"]
+    return chunks + table_chunks(
+        record.id,
+        record.filename,
+        title,
+        tables,
+        settings.chunk_size_tokens,
+        next_index,
+        version_id=record.version_id,
+    )
 
 
 # Removes the version's chunks and marks it failed. Each step is best effort: if one fails

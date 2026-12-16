@@ -1,0 +1,16 @@
+# Scanned subset (M6.1): the 5 items whose evidence is in the copies made by
+# scripts/make_scanned_subset.py. Run it twice and compare:
+#   uv run python scripts/run_eval.py --config eval/configs/scanned.toml
+#       (the originals, as indexed in data/: the text-layer result)
+#   RAGOPS_DATA_DIR=data-scanned uv run python scripts/run_eval.py --config eval/configs/scanned.toml
+#       (the copies, ingested into data-scanned/ with RAGOPS_OCR_SCANNED_PAGES=true; copy
+#        data/embedding_cache.sqlite3 there first, so unchanged pages cost nothing)
+name = "scanned"
+description = "Scanned subset: originals vs scanned copies read by the vision model."
+dataset = "eval/datasets/golden_scanned_v1.jsonl"
+split = "all"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10

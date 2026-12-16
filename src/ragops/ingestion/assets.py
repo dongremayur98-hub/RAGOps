@@ -5,6 +5,10 @@ by the vision model, at most max_ocr_pages_per_document per document. The transc
 becomes the page's text, and that page's chunks are marked "ocr": a model can misread, so the
 page image is kept as the asset, for anyone to check.
 
+Tables (M6.2): PyMuPDF finds them (pdf_parser.find_tables); each becomes a table asset with
+its Markdown, caption (description) and a picture of it, and table chunks are made from it
+(chunking.table_chunks), next to the page's text chunks.
+
 Each step returns AssetDrafts, which the pipeline stores; chunks made from an asset carry its
 id. read_image_json is GeminiProvider.read_image_json, or a fake in tests. The image is data:
 the instructions tell the model never to follow text it reads in it.
@@ -21,7 +25,7 @@ from pydantic import BaseModel
 from ragops.config import Settings
 from ragops.db.assets import AssetDraft
 from ragops.ingestion.cleaning import clean_text
-from ragops.ingestion.pdf_parser import render_page_png
+from ragops.ingestion.pdf_parser import TABLE_FINDER_VERSION, find_tables, render_page_png
 from ragops.models import AssetRecord, Chunk, PageText
 
 OCR_SYSTEM_INSTRUCTION = """You transcribe one scanned document page from its image.
@@ -127,3 +131,41 @@ def transcribed_pages(assets) -> dict[int, str]:
         if asset.kind == "page_image" and asset.extracted_markdown:
             found[asset.page_number] = asset.id
     return found
+
+
+# A table as Markdown: the header row, the separator, then one line per body row. Pipes in
+# cells are escaped, so a cell can't add a column.
+def table_markdown(header: list[str], rows: list[list[str]]) -> str:
+    lines = [_markdown_row(header), _markdown_row(["---"] * len(header))]
+    for row in rows:
+        lines.append(_markdown_row(row))
+    return "\n".join(lines)
+
+
+def _markdown_row(cells: list[str]) -> str:
+    escaped = [cell.replace("|", "\\|") for cell in cells]
+    return "| " + " | ".join(escaped) + " |"
+
+
+# Finds the tables of a PDF and returns one table asset each: its Markdown (cleaned like page
+# text), its caption as the description, and a picture of it at page_image_dpi.
+def extract_table_assets(stored_path: Path, settings: Settings) -> list[AssetDraft]:
+    drafts = []
+    for table in find_tables(stored_path):
+        png = render_page_png(
+            stored_path, table.page_number, settings.page_image_dpi, clip=table.bbox
+        )
+        drafts.append(
+            AssetDraft(
+                id=str(uuid.uuid4()),
+                kind="table",
+                page_number=table.page_number,
+                bbox=table.bbox,
+                image_png=png,
+                extracted_markdown=clean_text(table_markdown(table.header, table.rows)),
+                description=clean_text(table.caption) or None,
+                sha256=_sha256(png),
+                produced_by=TABLE_FINDER_VERSION,
+            )
+        )
+    return drafts

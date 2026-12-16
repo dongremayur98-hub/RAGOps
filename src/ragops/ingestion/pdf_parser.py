@@ -1,14 +1,16 @@
 """Reads text from PDFs, one page at a time, with PyMuPDF.
 
 This is the only module that imports pymupdf (ADR-0006). Everything else receives RAGOps' own
-PageText and ParsedPdf objects, so swapping the PDF library later touches this one file.
+PageText, ParsedPdf and PageTable objects, so swapping the PDF library later touches this one
+file. Besides text it finds tables (P6) and renders pages or parts of them as PNG images.
 """
 
+import re
 from pathlib import Path
 
 import pymupdf
 
-from ragops.models import PageText, ParsedPdf
+from ragops.models import PageTable, PageText, ParsedPdf
 
 # Stored with each document, so we know which parser produced its text if we ever re-ingest.
 PARSER_VERSION = f"pymupdf-{pymupdf.__version__}"
@@ -18,6 +20,12 @@ MARKDOWN_PARSER_VERSION = f"pymupdf4llm-{pymupdf.__version__}"
 # A page with fewer visible characters than this is flagged as needing OCR. Blank and cover
 # pages are flagged too; that is harmless, because Phase 1 only reports the flag.
 MIN_CHARACTERS_FOR_TEXT_PAGE = 20
+
+# Recorded as produced_by on table assets: the parser and the method that found them.
+TABLE_FINDER_VERSION = f"{PARSER_VERSION} find_tables"
+# How far above a table (in PDF points, 72 to an inch) its caption may start.
+CAPTION_SEARCH_POINTS = 36
+CAPTION_START = re.compile(r"(table|figure|chart|exhibit|worksheet|schedule)\b", re.IGNORECASE)
 
 
 class UnreadablePdfError(Exception):
@@ -77,6 +85,70 @@ def parse_pdf(path: Path) -> ParsedPdf:
             )
 
     return ParsedPdf(title=title, pages=pages)
+
+
+# A table cell's text on one line: line breaks inside a cell become spaces; an empty cell
+# (None) becomes "".
+def _cell_text(cell) -> str:
+    if cell is None:
+        return ""
+    return " ".join(str(cell).split())
+
+
+# Picks a table's caption from the text lines just above it, nearest last: the nearest line
+# that starts like a caption ("Table 3-1. ..."), else the nearest line unless it ends like a
+# sentence (then it is the paragraph before the table, not a caption), else "".
+def pick_caption(lines_above: list[str]) -> str:
+    lines = [line.strip() for line in lines_above if line.strip()]
+    for line in reversed(lines):
+        if CAPTION_START.match(line):
+            return line
+    if lines and not lines[-1].endswith((".", ",", ";", ")")):
+        return lines[-1]
+    return ""
+
+
+# The caption in the band just above the table (and above its header, when the header is a
+# line outside the table's cells).
+def _caption_above(page, top: float) -> str:
+    band = pymupdf.Rect(0, max(0.0, top - CAPTION_SEARCH_POINTS), page.rect.width, top)
+    return pick_caption(page.get_text("text", clip=band).splitlines())
+
+
+# Finds the tables of every page with PyMuPDF's table finder (ruling lines and text
+# alignment). A table needs at least 2 columns and one non-empty body row; anything smaller
+# is usually a box drawn around text. A page the finder cannot read is skipped: its text was
+# already read by parse_pdf, so nothing is lost but its tables.
+def find_tables(path: Path) -> list[PageTable]:
+    found = []
+    with _open_pdf(path) as document:
+        for page_index in range(document.page_count):
+            try:
+                page = document.load_page(page_index)
+                tables = page.find_tables().tables
+            except (RuntimeError, ValueError):
+                continue
+            for table in tables:
+                rows = []
+                for row in table.extract():
+                    rows.append([_cell_text(cell) for cell in row])
+                if not table.header.external and rows:
+                    rows = rows[1:]  # the header is the table's first row
+                body = [row for row in rows if any(row)]
+                if table.col_count < 2 or not body:
+                    continue
+                header = [_cell_text(name) for name in table.header.names]
+                top = min(table.bbox[1], table.header.bbox[1])
+                found.append(
+                    PageTable(
+                        page_number=page_index + 1,
+                        bbox=[round(value, 2) for value in table.bbox],
+                        header=header,
+                        rows=body,
+                        caption=_caption_above(page, top),
+                    )
+                )
+    return found
 
 
 # A page rendered as a PNG image at this resolution, as shown (rotation applied), for a model

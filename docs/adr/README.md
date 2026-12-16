@@ -20,6 +20,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0014](0014-authorization-prefilter-and-row-level-security.md) | Authorization: a scope resolved in SQL before every search, and Row-Level Security underneath | Accepted |
 | [0015](0015-audit-log-and-rate-limits.md) | An insert-only audit table in the app's database, and rate limits in the API process | Accepted |
 | [0016](0016-multimodal-assets-and-vision-ocr.md) | Document assets, chunk kinds, and Gemini vision for scanned pages | Accepted |
+| [0017](0017-tables-as-assets-and-markdown-chunks.md) | Tables as assets and Markdown chunks, in a collection of their own | Accepted |
 
 ## Template
 

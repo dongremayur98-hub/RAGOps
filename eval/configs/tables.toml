@@ -1,0 +1,15 @@
+# Table subset with table chunks (M6.2). Build the collection first; it finds and stores each
+# version's tables (local, about half a second a page) and embeds only the table chunks the
+# cache doesn't hold (check with --dry-run):
+#   uv run python scripts/reindex.py --config eval/configs/tables.toml
+# Compare with tables-text-only.toml.
+name = "tables"
+description = "Table subset, text plus Markdown table chunks (collection ...-tables)."
+dataset = "eval/datasets/golden_tables_v1.jsonl"
+split = "all"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+extract_tables = true
