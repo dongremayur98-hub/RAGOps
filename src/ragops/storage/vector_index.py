@@ -4,6 +4,10 @@ This is the only module that imports chromadb. The index can always be rebuilt f
 database and the stored originals, so it is never the source of truth. It has the methods of
 storage/chunk_index.py, like the pgvector index.
 
+Authorization (M5.3): every search is limited to the scope's document ids, which the
+database chose for the caller. Chroma stores no tenant: document ids are unique UUIDs, and
+only the database decides which of them a caller may read.
+
 Chroma never embeds anything here: we hand it the vectors Gemini made. Passing
 embedding_function=None also stops it from downloading its default ONNX model.
 """
@@ -13,7 +17,7 @@ from pathlib import Path
 import chromadb
 from chromadb.config import Settings as ChromaSettings
 
-from ragops.models import Chunk, RetrievedChunk, version_id_of
+from ragops.models import Chunk, RetrievedChunk, SearchScope, version_id_of
 from ragops.retrieval.keyword import keyword_search as bm25_search
 
 
@@ -43,8 +47,9 @@ class VectorIndex:
         )
 
     # Writes chunks with their vectors. The same chunk id written again replaces the old
-    # record, so re-indexing a document never creates duplicates.
-    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> None:
+    # record, so re-indexing a document never creates duplicates. tenant_id is not stored:
+    # searches filter by document ids the database chose (see the module docstring).
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]], tenant_id: str) -> None:
         if len(chunks) != len(vectors):
             raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
 
@@ -128,22 +133,26 @@ class VectorIndex:
             )
         return chunks
 
-    # The chunks with these ids (text and metadata, no vectors), in no particular order.
-    # Unknown ids are skipped. Context expansion uses it to fetch neighbors.
-    def get_chunks(self, chunk_ids: list[str]) -> list[Chunk]:
-        if not chunk_ids:
+    # The chunks in scope with these ids (text and metadata, no vectors), in no particular
+    # order. Unknown ids are skipped. Context expansion uses it to fetch neighbors.
+    def get_chunks(self, chunk_ids: list[str], scope: SearchScope) -> list[Chunk]:
+        if not chunk_ids or not scope.document_ids:
             return []
-        found = self.collection.get(ids=list(chunk_ids), include=["documents", "metadatas"])
+        found = self.collection.get(
+            ids=list(chunk_ids),
+            where=_in_scope(scope),
+            include=["documents", "metadatas"],
+        )
         return self._chunks_from(found)
 
-    # Returns the top_k chunks most similar to the query vector, most similar first.
-    # document_ids, when given, limits the search to those documents; chunk_ids to those
-    # chunks (hybrid search uses it to get the similarity of chunks BM25 found).
+    # Returns the top_k chunks in scope most similar to the query vector, most similar first.
+    # chunk_ids, when given, limits the search to those chunks (hybrid search uses it to get
+    # the similarity of chunks BM25 found).
     def search(
         self,
         query_vector: list[float],
         top_k: int,
-        document_ids: list[str] | None = None,
+        scope: SearchScope,
         chunk_ids: list[str] | None = None,
     ) -> list[RetrievedChunk]:
         chunk_total = self.collection.count()
@@ -151,16 +160,13 @@ class VectorIndex:
             return []  # Chroma refuses to search an empty collection
         if chunk_ids is not None and not chunk_ids:
             return []  # no chunks chosen
-        where = None
-        if document_ids is not None:
-            if not document_ids:
-                return []  # no documents chosen; Chroma rejects an empty "$in" list
-            where = {"document_id": {"$in": list(document_ids)}}
+        if not scope.document_ids:
+            return []  # nothing the caller may read; Chroma rejects an empty "$in" list
         found = self.collection.query(
             query_embeddings=[query_vector],
             ids=chunk_ids,
             n_results=min(top_k, chunk_total),
-            where=where,
+            where=_in_scope(scope),
             include=["documents", "metadatas", "distances"],
         )
 
@@ -188,12 +194,17 @@ class VectorIndex:
         return results
 
     # Up to top_k (chunk id, BM25 score) pairs, best first. BM25 needs every chunk's text:
-    # it is built over the collection's chunks (of document_ids, when given) on each call.
+    # it is built over the chunks in scope on each call, so scores never depend on chunks
+    # the caller may not read.
     def keyword_search(
-        self, question: str, top_k: int, document_ids: list[str] | None = None
+        self, question: str, top_k: int, scope: SearchScope
     ) -> list[tuple[str, float]]:
-        allowed_chunks = []
-        for chunk in self.all_chunks():
-            if document_ids is None or chunk.document_id in document_ids:
-                allowed_chunks.append(chunk)
-        return bm25_search(allowed_chunks, question, top_k)
+        if not scope.document_ids:
+            return []
+        found = self.collection.get(where=_in_scope(scope), include=["documents", "metadatas"])
+        return bm25_search(self._chunks_from(found), question, top_k)
+
+
+# A Chroma filter for the chunks of the scope's documents.
+def _in_scope(scope: SearchScope) -> dict:
+    return {"document_id": {"$in": sorted(scope.document_ids)}}

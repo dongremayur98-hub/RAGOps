@@ -62,7 +62,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| T1 | A user changes another tenant's or another user's data | Every write checks the tenant and the document permission (write or admin) in SQL; Row-Level Security on PostgreSQL | M5.3 | 403/404 tests per write route; Row-Level Security tests in CI |
+| T1 | A user changes another tenant's or another user's data | Every write checks the tenant and the document permission (write or admin) in SQL; Row-Level Security on PostgreSQL | built (M5.3) | 403/404 tests per write route; Row-Level Security tests in CI |
 | T2 | Path traversal through a filename | The user's filename is stored as data only; files live under `<version uuid>/original.<validated extension>` | built (M1.2, M4.5) | `test_file_store.py` |
 | T3 | Malicious files (zip bombs, broken PDFs, huge uploads) | Magic bytes, size, page and section limits; DOCX expansion limit; uploads streamed with a size cap; parsing runs in the worker | built (M1.1, M4.4, M4.5) | `test_validation.py`, `test_api.py` |
 | T4 | Editing or deleting audit events | Insert-only: the app's PostgreSQL role has INSERT and SELECT only, and triggers refuse UPDATE and DELETE on both databases | M5.4 | Audit tests |
@@ -77,12 +77,12 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| I1 | Retrieval returns another tenant's or an unreadable document's chunks | `AccessContext` is a required argument of every retrieval function. Pre-filter: readable document ids in the SQL or Chroma `where`. Underneath: Row-Level Security (PostgreSQL). After: a post-filter assertion that drops and reports any chunk outside the readable set | M5.3 | Canary suite on vector, keyword, hybrid, rerank and context expansion |
-| I2 | Leaks through citations, conversation history or listings | Citations come only from retrieved chunks; conversations are read by owner and tenant; document lists and reads are filtered by the readable set | built (citations, M1.4; conversations per user, M4.4); M5.3 | Canary suite on citations, conversations, `/documents`, `/jobs` |
+| I1 | Retrieval returns another tenant's or an unreadable document's chunks | `AccessContext` is a required argument of every retrieval function. Pre-filter: readable document ids in the SQL or Chroma `where`. Underneath: Row-Level Security (PostgreSQL). After: a post-filter assertion that fails the request and logs any chunk outside the readable set | built (M5.3) | `tests/security/test_access_canaries.py` on vector, BM25, both hybrids, rewrite, multi-query, rerank and context expansion; `test_chunk_index.py::test_searches_stay_inside_the_scope` |
+| I2 | Leaks through citations, conversation history or listings | Citations come only from retrieved chunks; conversations are read by owner and tenant; document lists and reads are filtered by the readable set | built (M1.4, M4.4, M5.3) | Canary suite on citations, stored chats (hidden after a revoke), `/documents`, `/jobs`, `/chat` |
 | I3 | Document or question text in logs and traces | Logs carry ids, hashes, scores and timings; traces store a SHA-256 of the question, not its text. From M5.4, questions are masked with `redact_pii` wherever text must be kept | built; M5.4 | `tests/security/test_leaks_logs_and_traces.py` |
 | I4 | Details in error responses | One error shape; user-facing messages only for expected errors; a 500 says "something went wrong" plus the request id | built (M4.4) | `test_api.py::test_unexpected_errors_reveal_nothing`, canary error test |
-| I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows; from M5.4 it also redacts stored answers that cited it and records an audit event | built (M4.3); M5.4 | Canary deletion test |
-| I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4); M5.3; red-team suite M5.5 | `test_streamlit_app.py` (literal markdown); red-team tests |
+| I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows; from M5.4 it also redacts stored answers that cited it and records an audit event | built (M4.3; stored answers hidden on read, M5.3); M5.4 | Canary deletion test (passes since M5.3) |
+| I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4, M5.3); red-team suite M5.5 | `test_streamlit_app.py` (literal markdown); red-team tests |
 | I7 | Third parties see confidential text | Free tier means public documents only (banner in the UI); billing before private documents. Cohere reranking is off by default | built (policy) | Checklist before the first private document |
 | I8 | Secrets leak | `SecretStr` settings, `.env` ignored by git, never logged, not in evaluation snapshots | built (M0.3, M2.5) | `test_config.py`, `test_runner.py` |
 
@@ -98,13 +98,15 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| E1 | A viewer uploads, deletes or shares; an editor manages users | Roles: viewer (read and ask), editor (+ upload, and change documents they may write), admin (+ users, groups, sharing, every document of the tenant). Checked on the server per route | roles built (M5.2); document writes M5.3 | 403 tests for each role on each route |
-| E2 | New code forgets the filter | The required `AccessContext` argument (Python fails without it) plus Row-Level Security in the database | M5.3 | Row-Level Security tests: the app role with no tenant set sees 0 rows |
-| E3 | The app's database role bypasses Row-Level Security | The app connects as a role that owns no table, has no `BYPASSRLS`, and is not a superuser; migrations run as the owner. `FORCE ROW LEVEL SECURITY` also binds the owner | M5.3 | CI test that runs queries as the app role |
+| E1 | A viewer uploads, deletes or shares; an editor manages users | Roles: viewer (read and ask), editor (+ upload, and change documents they may write), admin (+ users, groups, sharing, every document of the tenant). Checked on the server per route | built (M5.2, M5.3) | 403 tests for each role on each route |
+| E2 | New code forgets the filter | The required `AccessContext` argument (Python fails without it) plus Row-Level Security in the database | built (M5.3) | `tests/security/test_row_level_security.py`: the app role with no tenant set sees 0 rows in every tenant table; `test_use_cases_refuse_to_run_without_an_access_context` |
+| E3 | The app's database role bypasses Row-Level Security | The app connects as a role that owns no table, has no `BYPASSRLS`, and is not a superuser; migrations run as the owner. `FORCE ROW LEVEL SECURITY` also binds the owner | built (M5.3) | `test_the_app_role_cannot_bypass_row_level_security`, `test_the_service_runs_under_row_level_security` (CI) |
 
 ## 5. Known limits (accepted for now)
 
 - **Local mode** (SQLite and Chroma) has no Row-Level Security. Isolation there rests on the SQL pre-filter and the post-filter assertion. PostgreSQL is the multi-tenant deployment.
+- **Identical files within a tenant.** Uploading a file that someone else in the tenant already uploaded gives the uploader read access to that document, and so tells them it exists (and its first filename). They already hold the bytes.
+- **Large scopes.** The readable document ids go to the chunk store as one list; past a few thousand per user, pgvector should join the grants instead (ADR-0014).
 - **Deleted bytes.** SQLite, Chroma and PostgreSQL can keep deleted text in free pages or the write-ahead log until a VACUUM or checkpoint, and backups keep it until they expire. Purge removes everything the application can read.
 - **The embedding cache** keeps vectors of deleted texts (keyed by a hash of the text). Vectors are partly invertible; the cache is local to the server and holds no text.
 - **Prompt injection** can't be fully prevented by filters. Containment (authorization before retrieval, no tools, plain-text output) limits what it can do. The heuristic detector only logs.

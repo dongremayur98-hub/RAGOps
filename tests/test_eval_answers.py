@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from ragops.auth.access import operator_access
 from ragops.evaluation.golden import GoldenItem
 from ragops.generation.answer import ModelAnswer, ModelSentence
+
+OPERATOR = operator_access()
 
 SCRIPT_PATH = Path(__file__).parent.parent / "scripts" / "eval_answers.py"
 LEAVE_TEXT = "Employees accrue annual leave every month."
@@ -54,7 +57,7 @@ def unanswerable_item():
 # The question equals the chunk's text, so the chunk is found with similarity 1.0 and given
 # to the fake LLM as S1, which its preset answer cites.
 def test_answered_item_has_valid_citations(fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
 
     rows = load_script().evaluate_answers(fake_service, [answerable_item()])
 
@@ -69,7 +72,7 @@ def test_answered_item_has_valid_citations(fake_service, make_pdf):
 # The model cites S7, which was never provided: the validator drops that sentence, so the
 # delivered answer is still valid, and the repair is counted as a problem.
 def test_citation_of_an_unprovided_source_is_counted(fake_service, fake_llm, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     fake_llm.answer = ModelAnswer(
         answer_found=True,
         sentences=[
@@ -87,7 +90,7 @@ def test_citation_of_an_unprovided_source_is_counted(fake_service, fake_llm, mak
 
 # An unrelated question scores far below the threshold, so it abstains before any LLM call.
 def test_unrelated_unanswerable_item_abstains_without_an_llm_call(fake_service, fake_llm, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
 
     rows = load_script().evaluate_answers(fake_service, [unanswerable_item()])
 
@@ -151,7 +154,7 @@ def test_citation_validity_is_none_when_nothing_was_answered():
 # The whole run with the fake service: a summary with the metrics, the threshold and the
 # comparability fields, and one line per item.
 def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeypatch, capsys):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     dataset = tmp_path / "golden.jsonl"
     lines = [answerable_item().model_dump_json(), unanswerable_item().model_dump_json()]
     dataset.write_text("\n".join(lines) + "\n")

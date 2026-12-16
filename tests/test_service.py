@@ -1,5 +1,6 @@
 """Tests for RagService and build_service, the place where the real parts are wired together."""
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
@@ -10,6 +11,8 @@ from ragops.service import RagService, build_service
 from ragops.storage.file_store import FileStore
 from ragops.storage.usage_ledger import UsageLedger
 from ragops.storage.vector_index import VectorIndex
+
+OPERATOR = operator_access()
 
 
 # build_service creates every store under data_dir and makes no network call (the Gemini
@@ -46,6 +49,8 @@ def test_service_ingests_through_the_pipeline(tmp_path, make_pdf, fake_embedder,
         traces=TraceWriter(tmp_path / "traces"),
     )
 
-    result = service.ingest(make_pdf(["Employees accrue annual leave every month."]), "leave.pdf")
+    result = service.ingest(
+        OPERATOR, make_pdf(["Employees accrue annual leave every month."]), "leave.pdf"
+    )
 
     assert result.record.status == "ready"

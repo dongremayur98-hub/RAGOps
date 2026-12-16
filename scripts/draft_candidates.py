@@ -15,7 +15,10 @@ import argparse
 import sys
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
+from ragops.db.tables import DEFAULT_TENANT_ID
+from ragops.db.tenancy import tenant_scope
 from ragops.evaluation.candidates import draft_candidate, load_candidates, sample_chunks
 from ragops.evaluation.corpus import load_manifest
 from ragops.providers.gemini import UsageLimitError
@@ -41,13 +44,14 @@ def main(argv: list[str] | None = None) -> int:
         corpus_by_filename[Path(entry.file).name] = entry
 
     ready_ids = set()
-    for record in service.list_documents():
+    for record in service.list_documents(operator_access()):
         if record.status == "ready" and record.filename in corpus_by_filename:
             ready_ids.add(record.id)
     corpus_chunks = []
-    for chunk in service.vector_index.all_chunks():
-        if chunk.document_id in ready_ids:
-            corpus_chunks.append(chunk)
+    with tenant_scope(DEFAULT_TENANT_ID):  # the operator's tenant, for Row-Level Security
+        for chunk in service.vector_index.all_chunks():
+            if chunk.document_id in ready_ids:
+                corpus_chunks.append(chunk)
 
     already_drafted = set()
     for candidate in load_candidates(arguments.out):

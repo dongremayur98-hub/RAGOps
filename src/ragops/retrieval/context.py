@@ -10,12 +10,13 @@ itself, or added for an earlier chunk) is not repeated.
 from collections.abc import Callable
 from dataclasses import replace
 
-from ragops.models import Chunk, RetrievedChunk
+from ragops.models import Chunk, RetrievedChunk, version_id_of
 
 
-# The id of a chunk on the same page, at another position.
+# The id of a chunk on the same page of the same version, at another position. Chunk ids
+# start with the version id, which differs from the document id from the second version on.
 def _chunk_id(chunk: RetrievedChunk, chunk_index: int) -> str:
-    return f"{chunk.document_id}:{chunk.page_number}:{chunk_index}"
+    return f"{version_id_of(chunk.chunk_id)}:{chunk.page_number}:{chunk_index}"
 
 
 # Returns the retrieved chunks, best first as before, each with its neighbors' text added in

@@ -12,6 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.answer_metrics import answer_metrics, citations_are_valid, context_metrics
 from ragops.evaluation.golden import GoldenItem, load_golden_items
@@ -24,7 +25,7 @@ from ragops.service import RagService, build_service
 def evaluate_answers(service: RagService, items: list[GoldenItem]) -> list[dict]:
     rows = []
     for item in items:
-        answer = service.ask(item.question)
+        answer = service.ask(operator_access(), item.question)
         top_similarity = None
         if answer.sources:
             top_similarity = round(max(chunk.similarity for chunk in answer.sources), 4)

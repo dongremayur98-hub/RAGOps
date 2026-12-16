@@ -6,8 +6,11 @@ from pathlib import Path
 
 import pytest
 
+from ragops.auth.access import operator_access
 from ragops.evaluation.candidates import DraftedQuestion
 from ragops.providers.gemini import DailyQuotaExceededError
+
+OPERATOR = operator_access()
 
 SCRIPT_PATH = Path(__file__).parent.parent / "scripts" / "draft_candidates.py"
 # Several short lines, because insert_text doesn't wrap and a long line runs off the page.
@@ -38,7 +41,7 @@ def load_script():
 @pytest.fixture
 def script(monkeypatch, fake_service, fake_llm, make_pdf, tmp_path):
     page_text = "\n".join(PAGE_LINES)
-    fake_service.ingest(make_pdf([page_text, page_text, page_text]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([page_text, page_text, page_text]), "leave.pdf")
     fake_llm.answer = DraftedQuestion(
         usable=True,
         question="How many weeks of leave can an eligible employee take?",

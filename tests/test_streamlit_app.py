@@ -15,9 +15,13 @@ from streamlit.testing.v1 import AppTest
 
 from ragops.api.app import create_app
 from ragops.api_client import RagOpsClient
+from ragops.auth.access import operator_access
 from ragops.db.tables import DEFAULT_TENANT_ID
 from ragops.generation.answer import ModelAnswer, ModelSentence
+from ragops.models import AclEntry
 from ragops.worker import start_worker_thread
+
+OPERATOR = operator_access()
 
 APP_PATH = str(Path(__file__).parent.parent / "app" / "streamlit_app.py")
 LEAVE_TEXT = "Employees accrue annual leave every month."
@@ -69,7 +73,7 @@ def test_free_tier_banner_is_shown(app):
 
 
 def test_ready_document_is_listed(app, fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
 
     app.run()
 
@@ -77,7 +81,7 @@ def test_ready_document_is_listed(app, fake_service, make_pdf):
 
 
 def test_question_shows_answer_and_sources_as_plain_text(app, fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     app.run()
 
     app.chat_input[0].set_value(LEAVE_TEXT).run()
@@ -92,7 +96,7 @@ def test_question_shows_answer_and_sources_as_plain_text(app, fake_service, make
 
 # Model output must never be rendered: a markdown image could leak data through its URL.
 def test_markdown_and_html_in_an_answer_stay_literal(app, fake_service, fake_llm, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     fake_llm.answer = ModelAnswer(
         answer_found=True, sentences=[ModelSentence(text=HOSTILE, source_ids=["S1"])]
     )
@@ -108,13 +112,13 @@ def test_markdown_and_html_in_an_answer_stay_literal(app, fake_service, fake_llm
 
 # Delete hides the document at once and queues the job that purges it.
 def test_delete_button_removes_the_document(app, fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     app.run()
 
-    app.sidebar.button(key="delete-" + fake_service.list_documents()[0].id).click().run()
+    app.sidebar.button(key="delete-" + fake_service.list_documents(OPERATOR)[0].id).click().run()
 
     assert not app.exception
-    assert fake_service.list_documents() == []
+    assert fake_service.list_documents(OPERATOR) == []
     assert "No documents yet." in all_text(app)
     assert fake_service.jobs.claim("worker-test").kind == "purge"
 
@@ -137,13 +141,13 @@ def test_upload_is_ingested_once_on_the_ingest_button(
     app.run()
 
     app.sidebar.file_uploader[0].set_value(("leave.pdf", pdf_bytes, "application/pdf")).run()
-    assert fake_service.list_documents() == []
+    assert fake_service.list_documents(OPERATOR) == []
     app.sidebar.button(key="ingest").click().run()
 
     assert not app.exception
     assert [element.value for element in app.sidebar.success] == ["Ingested."]
     app.run()
-    assert [record.filename for record in fake_service.list_documents()] == ["leave.pdf"]
+    assert [record.filename for record in fake_service.list_documents(OPERATOR)] == ["leave.pdf"]
     assert len(fake_embedder.calls) == 1
 
 
@@ -164,7 +168,7 @@ def test_a_docx_upload_is_cited_by_section(app, fake_service, make_docx, running
 
 # A follow-up goes into the same conversation; "New conversation" starts another.
 def test_follow_ups_share_a_conversation(app, fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     app.run()
 
     app.chat_input[0].set_value(LEAVE_TEXT).run()
@@ -201,7 +205,10 @@ def test_an_unreachable_api_is_explained(app):
 # Without a login the page shows only the login form; a wrong password is refused, the right
 # one opens the page, and "Log out" returns to the form.
 def test_the_page_asks_for_a_login_first(fake_service, make_user, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    result = fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.set_acl(
+        OPERATOR, result.record.id, [AclEntry("tenant", OPERATOR.tenant_id, "read")]
+    )
     make_user("viewer", password="correct horse battery", email="vi@example.com")
     app_test = AppTest.from_file(APP_PATH, default_timeout=30)
     app_test.session_state["client"] = RagOpsClient(

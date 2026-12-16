@@ -31,6 +31,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.answer_judges import (
     JUDGE_PROMPT_VERSION,
@@ -194,10 +195,12 @@ def evaluate_item(
     row = {"id": item.id, "type": item.type, "split": item.split, "answerable": item.answerable}
     answer = None
     if mode == "retrieval":
-        retrieved, stage_seconds = service.retrieve(item.question, history=item.history or None)
+        retrieved, stage_seconds = service.retrieve(
+            operator_access(), item.question, history=item.history or None
+        )
     else:
         answer, retrieved, stage_seconds = service.ask_with_details(
-            item.question, history=item.history or None
+            operator_access(), item.question, history=item.history or None
         )
 
     row["retrieved"] = [chunk.chunk_id for chunk in retrieved]

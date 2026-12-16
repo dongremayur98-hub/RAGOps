@@ -9,6 +9,7 @@ import json
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.ingestion.validation import file_sha256
 from ragops.service import RagService
@@ -17,7 +18,7 @@ from ragops.service import RagService
 # The file names of the documents that are ready, i.e. searchable.
 def indexed_filenames(service: RagService) -> set[str]:
     filenames = set()
-    for record in service.list_documents():
+    for record in service.list_documents(operator_access()):
         if record.status == "ready":
             filenames.add(record.filename)
     return filenames

@@ -5,7 +5,10 @@ import pytest
 from fastapi.testclient import TestClient
 
 from ragops.api.app import create_app
+from ragops.auth.access import operator_access
 from ragops.generation.answer import ModelAnswer, ModelSentence
+
+OPERATOR = operator_access()
 
 
 @pytest.fixture
@@ -53,7 +56,7 @@ def test_failures_log_no_text(api, fake_service, fake_embedder, make_pdf, make_c
 
     upload_and_ingest(api, fake_service, make_pdf([f"Secret {in_document}."]), "secret.pdf")
 
-    assert fake_service.list_documents()[0].status != "ready"
+    assert fake_service.list_documents(OPERATOR)[0].status != "ready"
     log_scanner.assert_clean(in_document)
 
 
@@ -73,9 +76,6 @@ def test_an_unexpected_error_reveals_no_text(api, fake_service, make_canary, mon
 
 # Once a document is deleted and purged, nothing a user can read still holds its text: not the
 # documents, not a new answer, not a stored answer that quoted it.
-@pytest.mark.xfail(
-    strict=True, reason="M5.4: purge redacts stored answers that cited the deleted document"
-)
 def test_a_deleted_document_cannot_be_read_back(
     api, fake_service, fake_llm, make_pdf, make_canary, leaks, monkeypatch
 ):

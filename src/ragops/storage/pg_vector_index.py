@@ -2,8 +2,9 @@
 
 It offers the same methods as the Chroma index (storage/chunk_index.py), on the chunks table
 (ragops.db.tables.ChunkRow). Every search joins the documents table, so only chunks of a
-document's current version are found, and none of a deleted document. Phase 5 adds the
-access-control filter to the same join.
+document's current version are found, and none of a deleted document. Every search also
+takes a SearchScope (M5.3): only the scope's tenant and documents are searched, and on
+PostgreSQL Row-Level Security limits the rows to the transaction's tenant underneath.
 
 Keyword search is PostgreSQL's, not BM25: to_tsvector('english') stems words and drops
 stopwords, ts_rank scores a match by how often the words occur, divided by 1 + log(length).
@@ -19,12 +20,11 @@ from sqlalchemy.orm import Session
 
 from ragops.db.tables import (
     CHUNK_VECTOR_DIMENSIONS,
-    DEFAULT_TENANT_ID,
     ChunkRow,
     Document,
     utc_now,
 )
-from ragops.models import Chunk, RetrievedChunk, version_id_of
+from ragops.models import Chunk, RetrievedChunk, SearchScope, version_id_of
 
 UPSERT_BATCH_SIZE = 500
 
@@ -56,8 +56,9 @@ class PgVectorIndex:
         self.engine = engine
         self.collection_name = collection_name
 
-    # Writes chunks with their vectors; the same id in this collection replaces the old row.
-    def upsert(self, chunks: list[Chunk], vectors: list[list[float]]) -> None:
+    # Writes chunks of one tenant's documents with their vectors; the same id in this
+    # collection replaces the old row.
+    def upsert(self, chunks: list[Chunk], vectors: list[list[float]], tenant_id: str) -> None:
         if len(chunks) != len(vectors):
             raise ValueError(f"{len(chunks)} chunks but {len(vectors)} vectors")
         rows = []
@@ -66,7 +67,7 @@ class PgVectorIndex:
                 {
                     "collection_name": self.collection_name,
                     "id": chunk.id,
-                    "tenant_id": DEFAULT_TENANT_ID,
+                    "tenant_id": tenant_id,
                     "document_id": chunk.document_id,
                     "document_version_id": version_id_of(chunk.id),
                     "filename": chunk.filename,
@@ -123,9 +124,9 @@ class PgVectorIndex:
             return session.scalar(query)
 
     # A query over the chunks retrieval may use: this collection, the documents' current
-    # versions, no deleted document.
-    def _searchable(self, *columns):
-        return (
+    # versions, no deleted document; with a scope, only its tenant and documents.
+    def _searchable(self, scope: SearchScope | None, *columns):
+        query = (
             select(*columns)
             .join(
                 Document,
@@ -135,42 +136,46 @@ class PgVectorIndex:
             .where(
                 ChunkRow.collection_name == self.collection_name,
                 Document.deleted_at.is_(None),
-                Document.tenant_id == DEFAULT_TENANT_ID,
             )
         )
+        if scope is not None:
+            query = query.where(
+                ChunkRow.tenant_id == scope.tenant_id,
+                Document.tenant_id == scope.tenant_id,
+                ChunkRow.document_id.in_(sorted(scope.document_ids)),
+            )
+        return query
 
-    # Every searchable chunk, in id order.
+    # Every searchable chunk of the collection, in id order (operator tools only).
     def all_chunks(self) -> list[Chunk]:
         with Session(self.engine) as session:
-            rows = session.scalars(self._searchable(ChunkRow).order_by(ChunkRow.id)).all()
+            rows = session.scalars(self._searchable(None, ChunkRow).order_by(ChunkRow.id)).all()
             return [_chunk(row) for row in rows]
 
-    # The searchable chunks with these ids; unknown ids are skipped.
-    def get_chunks(self, chunk_ids: list[str]) -> list[Chunk]:
-        if not chunk_ids:
+    # The searchable chunks in scope with these ids; unknown ids are skipped.
+    def get_chunks(self, chunk_ids: list[str], scope: SearchScope) -> list[Chunk]:
+        if not chunk_ids or not scope.document_ids:
             return []
         with Session(self.engine) as session:
             rows = session.scalars(
-                self._searchable(ChunkRow).where(ChunkRow.id.in_(list(chunk_ids)))
+                self._searchable(scope, ChunkRow).where(ChunkRow.id.in_(list(chunk_ids)))
             ).all()
             return [_chunk(row) for row in rows]
 
-    # The top_k chunks nearest the query vector by cosine distance, nearest first.
+    # The top_k chunks in scope nearest the query vector by cosine distance, nearest first.
     def search(
         self,
         query_vector: list[float],
         top_k: int,
-        document_ids: list[str] | None = None,
+        scope: SearchScope,
         chunk_ids: list[str] | None = None,
     ) -> list[RetrievedChunk]:
-        if document_ids is not None and not document_ids:
+        if not scope.document_ids:
             return []
         if chunk_ids is not None and not chunk_ids:
             return []
         distance = ChunkRow.embedding.cosine_distance(query_vector).label("distance")
-        query = self._searchable(ChunkRow, distance)
-        if document_ids is not None:
-            query = query.where(ChunkRow.document_id.in_(list(document_ids)))
+        query = self._searchable(scope, ChunkRow, distance)
         if chunk_ids is not None:
             query = query.where(ChunkRow.id.in_(list(chunk_ids)))
         query = query.order_by(distance, ChunkRow.id).limit(top_k)
@@ -199,9 +204,9 @@ class PgVectorIndex:
     # Up to top_k (chunk id, ts_rank score) pairs, best first, for chunks that contain any of
     # the question's words (after stemming and dropping stopwords).
     def keyword_search(
-        self, question: str, top_k: int, document_ids: list[str] | None = None
+        self, question: str, top_k: int, scope: SearchScope
     ) -> list[tuple[str, float]]:
-        if document_ids is not None and not document_ids:
+        if not scope.document_ids:
             return []
         words = or_query(question)
         if words is None:
@@ -209,11 +214,9 @@ class PgVectorIndex:
         tsquery = func.to_tsquery("english", bindparam("words", words))
         # Normalization 1 divides by 1 + log(chunk length), so long chunks don't win by size.
         score = func.ts_rank(ChunkRow.text_search, tsquery, 1).label("score")
-        query = self._searchable(ChunkRow.id, score).where(
+        query = self._searchable(scope, ChunkRow.id, score).where(
             ChunkRow.text_search.bool_op("@@")(tsquery)
         )
-        if document_ids is not None:
-            query = query.where(ChunkRow.document_id.in_(list(document_ids)))
         query = query.order_by(score.desc(), ChunkRow.id).limit(top_k)
         with Session(self.engine) as session:
             rows = session.execute(query).all()

@@ -1,9 +1,9 @@
 """Stored chats (M4.4): conversations, their messages and the sources each answer cites.
 
-A conversation belongs to one user; every read takes the user id and finds nothing for
-anybody else, so one user can never open another's chat. Until Phase 5 adds accounts there
-is one user, LOCAL_USER_ID. A question and its answer are written in one transaction, so a
-chat never holds a question without its answer.
+A conversation belongs to one user of one tenant; every read takes the caller's
+AccessContext and finds nothing for anybody else, so one user can never open another's chat.
+A question and its answer are written in one transaction, so a chat never holds a question
+without its answer.
 """
 
 import uuid
@@ -12,8 +12,8 @@ from datetime import datetime
 from sqlalchemy import Engine, select, update
 from sqlalchemy.orm import Session
 
+from ragops.auth.access import AccessContext
 from ragops.db.tables import (
-    DEFAULT_TENANT_ID,
     Conversation,
     Message,
     MessageCitation,
@@ -21,8 +21,6 @@ from ragops.db.tables import (
 )
 from ragops.models import Answer, Citation, ConversationRecord, MessageRecord
 
-# The one user before Phase 5 adds accounts.
-LOCAL_USER_ID = "00000000-0000-4000-8000-000000000002"
 # A conversation's title is its first question, cut to this many characters.
 MAX_TITLE_CHARS = 80
 
@@ -35,6 +33,7 @@ def _conversation_record(conversation: Conversation) -> ConversationRecord:
     return ConversationRecord(
         id=conversation.id,
         user_id=conversation.user_id,
+        tenant_id=conversation.tenant_id,
         title=conversation.title,
         created_at=iso_utc(conversation.created_at),
         updated_at=iso_utc(conversation.updated_at),
@@ -62,13 +61,15 @@ class ConversationRepository:
     def __init__(self, engine: Engine):
         self.engine = engine
 
-    # Starts a conversation titled with its first question.
-    def create(self, user_id: str, first_question: str, now: datetime) -> ConversationRecord:
+    # Starts a conversation of this caller, titled with its first question.
+    def create(
+        self, access: AccessContext, first_question: str, now: datetime
+    ) -> ConversationRecord:
         title = first_question[:MAX_TITLE_CHARS]
         conversation = Conversation(
             id=str(uuid.uuid4()),
-            tenant_id=DEFAULT_TENANT_ID,
-            user_id=user_id,
+            tenant_id=access.tenant_id,
+            user_id=access.user_id,
             title=title,
             created_at=now,
             updated_at=now,
@@ -78,24 +79,27 @@ class ConversationRepository:
             session.flush()
             return _conversation_record(conversation)
 
-    # One of this user's conversations, or None (also for another user's conversation).
-    def get(self, conversation_id: str, user_id: str) -> ConversationRecord | None:
+    # One of this caller's conversations, or None (also for anybody else's conversation).
+    def get(self, conversation_id: str, access: AccessContext) -> ConversationRecord | None:
         with Session(self.engine) as session:
             conversation = session.scalar(
                 select(Conversation).where(
                     Conversation.id == conversation_id,
-                    Conversation.user_id == user_id,
-                    Conversation.tenant_id == DEFAULT_TENANT_ID,
+                    Conversation.user_id == access.user_id,
+                    Conversation.tenant_id == access.tenant_id,
                 )
             )
             return None if conversation is None else _conversation_record(conversation)
 
-    # This user's conversations, the most recently active first.
-    def list_for_user(self, user_id: str) -> list[ConversationRecord]:
+    # This caller's conversations, the most recently active first.
+    def list_for_user(self, access: AccessContext) -> list[ConversationRecord]:
         with Session(self.engine) as session:
             conversations = session.scalars(
                 select(Conversation)
-                .where(Conversation.user_id == user_id, Conversation.tenant_id == DEFAULT_TENANT_ID)
+                .where(
+                    Conversation.user_id == access.user_id,
+                    Conversation.tenant_id == access.tenant_id,
+                )
                 .order_by(Conversation.updated_at.desc(), Conversation.id)
             ).all()
             return [_conversation_record(conversation) for conversation in conversations]
@@ -158,12 +162,14 @@ class ConversationRepository:
     # conversation active. asked_at and answered_at keep the two in order.
     def add_exchange(
         self,
-        conversation_id: str,
+        conversation: ConversationRecord,
         question: str,
         answer: Answer,
         asked_at: datetime,
         answered_at: datetime,
     ) -> None:
+        conversation_id = conversation.id
+        tenant_id = conversation.tenant_id
         answer_id = str(uuid.uuid4())
         latency_ms = int((answered_at - asked_at).total_seconds() * 1000)
         with Session(self.engine) as session, session.begin():
@@ -171,7 +177,7 @@ class ConversationRepository:
                 Message(
                     id=str(uuid.uuid4()),
                     conversation_id=conversation_id,
-                    tenant_id=DEFAULT_TENANT_ID,
+                    tenant_id=tenant_id,
                     role="user",
                     content=question,
                     created_at=asked_at,
@@ -181,7 +187,7 @@ class ConversationRepository:
                 Message(
                     id=answer_id,
                     conversation_id=conversation_id,
-                    tenant_id=DEFAULT_TENANT_ID,
+                    tenant_id=tenant_id,
                     role="assistant",
                     content=answer_text(answer),
                     answer_found=answer.answer_found,
@@ -200,7 +206,7 @@ class ConversationRepository:
                     MessageCitation(
                         id=str(uuid.uuid4()),
                         message_id=answer_id,
-                        tenant_id=DEFAULT_TENANT_ID,
+                        tenant_id=tenant_id,
                         source_label=citation.source_id,
                         chunk_id=citation.chunk_id,
                         document_id=citation.document_id,

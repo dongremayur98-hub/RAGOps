@@ -8,7 +8,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from ragops.db.jobs import JobQueue
-from ragops.db.tables import IngestionJob, utc_now
+from ragops.db.tables import DEFAULT_TENANT_ID, IngestionJob, utc_now
 
 
 @pytest.fixture
@@ -27,7 +27,7 @@ def shift_back(engine, job_id, seconds, column):
 
 
 def test_a_queued_job_is_claimed_once_then_succeeds(queue):
-    queued = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3)
+    queued = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
     assert queued.status == "queued"
     assert queued.attempts == 0
 
@@ -44,8 +44,8 @@ def test_a_queued_job_is_claimed_once_then_succeeds(queue):
 
 
 def test_the_oldest_due_job_comes_first(queue, database_engine):
-    first = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3)
-    second = queue.enqueue("purge", "doc-2", None, max_attempts=3)
+    first = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
+    second = queue.enqueue("purge", "doc-2", None, max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
     shift_back(database_engine, first.id, 5, "run_after")
 
     assert queue.claim("worker-a").id == first.id
@@ -53,8 +53,8 @@ def test_the_oldest_due_job_comes_first(queue, database_engine):
 
 
 def test_claim_by_id_takes_only_that_job(queue):
-    queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3)
-    wanted = queue.enqueue("ingest", "doc-2", "doc-2", max_attempts=3)
+    queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
+    wanted = queue.enqueue("ingest", "doc-2", "doc-2", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
 
     claimed = queue.claim("inline", job_id=wanted.id)
 
@@ -64,7 +64,7 @@ def test_claim_by_id_takes_only_that_job(queue):
 
 # A failure is retried after a wait that doubles, then stays failed after max_attempts.
 def test_failures_are_retried_with_a_growing_wait_then_fail(queue, database_engine):
-    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=2)
+    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=2, tenant_id=DEFAULT_TENANT_ID)
 
     claimed = queue.claim("worker-a")
     retried = queue.fail(claimed.id, "worker-a", "RuntimeError: quota exhausted")
@@ -85,7 +85,7 @@ def test_failures_are_retried_with_a_growing_wait_then_fail(queue, database_engi
 # A worker that dies leaves its job running; once the lease is old, another worker takes it,
 # and the first worker's late result no longer counts.
 def test_an_expired_lease_is_taken_over(queue, database_engine):
-    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3)
+    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
     queue.claim("worker-a")
     shift_back(database_engine, job.id, 61, "locked_at")
 
@@ -101,7 +101,7 @@ def test_an_expired_lease_is_taken_over(queue, database_engine):
 
 # A job whose worker died on its last attempt can't be retried: it is marked failed.
 def test_an_expired_last_attempt_fails(queue, database_engine):
-    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=1)
+    job = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=1, tenant_id=DEFAULT_TENANT_ID)
     queue.claim("worker-a")
     shift_back(database_engine, job.id, 61, "locked_at")
 
@@ -113,9 +113,9 @@ def test_an_expired_last_attempt_fails(queue, database_engine):
 
 
 def test_jobs_of_a_document_newest_first(queue, database_engine):
-    first = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3)
-    second = queue.enqueue("purge", "doc-1", None, max_attempts=3)
-    queue.enqueue("ingest", "doc-2", "doc-2", max_attempts=3)
+    first = queue.enqueue("ingest", "doc-1", "doc-1", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
+    second = queue.enqueue("purge", "doc-1", None, max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
+    queue.enqueue("ingest", "doc-2", "doc-2", max_attempts=3, tenant_id=DEFAULT_TENANT_ID)
     shift_back(database_engine, first.id, 5, "created_at")
 
     assert [job.id for job in queue.for_document("doc-1")] == [second.id, first.id]

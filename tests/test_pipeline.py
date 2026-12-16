@@ -5,6 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.db.documents import DocumentRepository
 from ragops.ingestion.pdf_parser import PARSER_VERSION
@@ -14,6 +15,8 @@ from ragops.ingestion.validation import InvalidFileError
 from ragops.models import IngestionResult
 from ragops.storage.file_store import FileStore
 from ragops.storage.vector_index import VectorIndex
+
+OPERATOR = operator_access()
 
 COLLECTION = "chunks__gemini-embedding-2__768__sentence-512-64"
 PAGE_TEXTS = [
@@ -36,6 +39,7 @@ def parts(tmp_path, fake_embedder, sqlite_engine):
         record, created, needs_ingest = register_upload(
             path,
             original_filename or path.name,
+            owner=OPERATOR,
             settings=settings,
             registry=registry,
             file_store=file_store,
@@ -135,7 +139,7 @@ def test_embedding_failure_marks_failed_then_retry_succeeds(parts, make_pdf):
     with pytest.raises(RuntimeError, match="quota exhausted"):
         parts.ingest(path)
 
-    failed = parts.registry.list_documents()[0]
+    failed = parts.registry.list_documents(OPERATOR)[0]
     assert failed.status == "failed"
     assert failed.error_message == "RuntimeError: quota exhausted"
     assert parts.vector_index.count(failed.id) == 0
@@ -157,7 +161,7 @@ def test_ctrl_c_marks_failed_and_is_re_raised(parts, make_pdf):
     with pytest.raises(KeyboardInterrupt):
         parts.ingest(path)
 
-    record = parts.registry.list_documents()[0]
+    record = parts.registry.list_documents(OPERATOR)[0]
     assert record.status == "failed"
     assert record.error_message == "KeyboardInterrupt"
 
@@ -170,7 +174,7 @@ def test_failure_after_upsert_removes_the_chunks(parts, make_pdf, monkeypatch):
     with pytest.raises(IngestionError):
         parts.ingest(path)
 
-    assert parts.registry.list_documents()[0].status == "failed"
+    assert parts.registry.list_documents(OPERATOR)[0].status == "failed"
     assert parts.vector_index.collection.count() == 0
 
 
@@ -180,7 +184,7 @@ def test_pdf_without_text_fails_with_a_clear_message(parts, make_pdf):
     with pytest.raises(IngestionError):
         parts.ingest(path)
 
-    record = parts.registry.list_documents()[0]
+    record = parts.registry.list_documents(OPERATOR)[0]
     assert record.status == "failed"
     assert "no extractable text" in record.error_message
 
@@ -192,7 +196,7 @@ def test_invalid_file_leaves_nothing_stored(parts, tmp_path):
     with pytest.raises(InvalidFileError):
         parts.ingest(path)
 
-    assert parts.registry.list_documents() == []
+    assert parts.registry.list_documents(OPERATOR) == []
     assert not parts.file_store.root.exists()
 
 
@@ -223,14 +227,14 @@ def test_document_deleted_mid_ingest_keeps_the_original_error(parts, make_pdf):
         parts.ingest(path, embed_documents=delete_then_fail)
 
     assert any("failed" in note for note in raised.value.__notes__)
-    assert parts.registry.list_documents()[0].status == "deleting"
+    assert parts.registry.list_documents(OPERATOR)[0].status == "deleting"
 
 
 # The markdown chunker reads pages with the Markdown parser and records both.
 def test_markdown_chunker_is_recorded(fake_service, make_pdf):
     fake_service.settings = fake_service.settings.model_copy(update={"chunker": "markdown"})
 
-    result = fake_service.ingest(make_pdf(["Leave accrues every month."]), "leave.pdf")
+    result = fake_service.ingest(OPERATOR, make_pdf(["Leave accrues every month."]), "leave.pdf")
 
     assert result.record.chunker_id == "markdown-512-64"
     assert result.record.parser_version.startswith("pymupdf4llm-")

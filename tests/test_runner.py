@@ -5,6 +5,7 @@ import json
 import pytest
 from pydantic import ValidationError
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.answer_judges import (
     AnswerVerdict,
@@ -25,6 +26,8 @@ from ragops.evaluation.runner import (
     select_items,
 )
 from ragops.providers.gemini import CallCapExceededError, GenerationResult
+
+OPERATOR = operator_access()
 
 LEAVE_TEXT = "Employees accrue annual leave every month."
 PAYROLL_TEXT = "Payroll taxes are withheld from every paycheck."
@@ -79,7 +82,7 @@ def dataset(tmp_path):
 
 @pytest.fixture
 def indexed_service(fake_service, make_pdf):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     return fake_service
 
 
@@ -218,11 +221,11 @@ def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tm
     real_retrieve = indexed_service.retrieve
     questions = []
 
-    def capped_retrieve(question, document_ids=None, history=None):
+    def capped_retrieve(access, question, document_ids=None, history=None):
         questions.append(question)
         if len(questions) == 2:
             raise CallCapExceededError("daily cap reached")
-        return real_retrieve(question, document_ids, history)
+        return real_retrieve(access, question, document_ids, history)
 
     indexed_service.retrieve = capped_retrieve
     stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)

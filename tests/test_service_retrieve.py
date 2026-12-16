@@ -8,6 +8,11 @@ import json
 
 import pytest
 
+from ragops.auth.access import operator_access
+from ragops.models import SearchScope
+
+OPERATOR = operator_access()
+
 PAYROLL_TEXT = "Payroll taxes are withheld from every paycheck."
 LEAVE_TEXT = "Employees accrue annual leave every month."
 INVOICE_TEXT = "Invoices need approval."
@@ -22,10 +27,10 @@ def use_strategy(service, strategy):
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_every_strategy_finds_the_matching_page_first(fake_service, make_pdf, strategy):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     use_strategy(fake_service, strategy)
 
-    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+    retrieved, stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT)
 
     assert retrieved[0].page_number == 2
     assert "embed_query" in stage_seconds
@@ -35,14 +40,15 @@ def test_every_strategy_finds_the_matching_page_first(fake_service, make_pdf, st
 # only by BM25 must carry theirs too, not a BM25 or fused score.
 @pytest.mark.parametrize("strategy", ["bm25", "hybrid_rrf", "hybrid_relative"])
 def test_retrieved_chunks_carry_their_cosine_similarity(fake_service, make_pdf, strategy):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    result = fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     query_vector = fake_service.embed_query(LEAVE_TEXT)
     expected = {}
-    for chunk in fake_service.vector_index.search(query_vector, 10):
+    everything = SearchScope(OPERATOR.tenant_id, frozenset({result.record.id}))
+    for chunk in fake_service.vector_index.search(query_vector, 10, everything):
         expected[chunk.chunk_id] = chunk.similarity
     use_strategy(fake_service, strategy)
 
-    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+    retrieved, _stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT)
 
     assert retrieved[0].similarity == pytest.approx(1.0, abs=1e-5)
     for chunk in retrieved:
@@ -53,11 +59,11 @@ def test_retrieved_chunks_carry_their_cosine_similarity(fake_service, make_pdf, 
 # one that matches. (BM25Retriever's own filter only zeroes scores, so it can leak.)
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_document_filter_is_strict(fake_service, make_pdf, strategy):
-    fake_service.ingest(make_pdf([LEAVE_TEXT], filename="a.pdf"), "a.pdf")
-    invoices = fake_service.ingest(make_pdf([INVOICE_TEXT], filename="b.pdf"), "b.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT], filename="a.pdf"), "a.pdf")
+    invoices = fake_service.ingest(OPERATOR, make_pdf([INVOICE_TEXT], filename="b.pdf"), "b.pdf")
     use_strategy(fake_service, strategy)
 
-    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT, [invoices.record.id])
+    retrieved, _stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT, [invoices.record.id])
 
     for chunk in retrieved:
         assert chunk.document_id == invoices.record.id
@@ -66,10 +72,10 @@ def test_document_filter_is_strict(fake_service, make_pdf, strategy):
 
 
 def test_ask_with_bm25_answers_and_traces_the_strategy(fake_service, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     use_strategy(fake_service, "bm25")
 
-    answer = fake_service.ask(LEAVE_TEXT)
+    answer = fake_service.ask(OPERATOR, LEAVE_TEXT)
 
     assert answer.answer_found is True
     trace_path = next((tmp_path / "traces").glob("*.jsonl"))
@@ -98,13 +104,13 @@ class FakeReranker:
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_the_reranker_orders_the_candidates(fake_service, make_pdf, strategy):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     use_strategy(fake_service, strategy)
     fake_service.settings = fake_service.settings.model_copy(update={"retrieval_top_k": 1})
     reranker = FakeReranker()
     fake_service.rerank = reranker.rerank
 
-    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+    retrieved, stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT)
 
     assert retrieved[0].text.startswith("Payroll")  # the reranker's choice, not the vector's
     assert "rerank" in stage_seconds
@@ -115,10 +121,10 @@ def test_the_reranker_orders_the_candidates(fake_service, make_pdf, strategy):
 # If the reranker fails, the question is still answered from the original order, and the
 # trace shows that reranking was skipped.
 def test_a_failing_reranker_keeps_the_original_order(fake_service, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     fake_service.rerank = FakeReranker(fail=True).rerank
 
-    answer = fake_service.ask(LEAVE_TEXT)
+    answer = fake_service.ask(OPERATOR, LEAVE_TEXT)
 
     assert answer.answer_found is True
     assert answer.sources[0].page_number == 2  # the vector order
@@ -135,10 +141,12 @@ def latest_trace(tmp_path):
 
 # "And the other one?" alone can't be searched; rewritten with the history it finds page 2.
 def test_a_follow_up_is_rewritten_before_retrieval(fake_service, fake_llm, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     fake_llm.rewrite = LEAVE_TEXT
 
-    answer = fake_service.ask("And the other one?", history=["How are payroll taxes withheld?"])
+    answer = fake_service.ask(
+        OPERATOR, "And the other one?", history=["How are payroll taxes withheld?"]
+    )
 
     assert answer.sources[0].page_number == 2
     assert "How are payroll taxes withheld?" in fake_llm.prompts[0]
@@ -148,10 +156,10 @@ def test_a_follow_up_is_rewritten_before_retrieval(fake_service, fake_llm, make_
 
 
 def test_follow_up_rewriting_can_be_switched_off(fake_service, fake_llm, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     fake_service.settings = fake_service.settings.model_copy(update={"follow_up_rewriting": False})
 
-    fake_service.ask(LEAVE_TEXT, history=["An earlier question?"])
+    fake_service.ask(OPERATOR, LEAVE_TEXT, history=["An earlier question?"])
 
     assert len(fake_llm.prompts) == 1  # only the answer call
     assert latest_trace(tmp_path)["question_rewritten"] is False
@@ -159,11 +167,11 @@ def test_follow_up_rewriting_can_be_switched_off(fake_service, fake_llm, make_pd
 
 # The rewritten query decides what is found; similarity is still to the question as asked.
 def test_rewrite_searches_the_rewritten_query(fake_service, fake_llm, make_pdf):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     fake_service.settings = fake_service.settings.model_copy(update={"query_transform": "rewrite"})
     fake_llm.rewrite = PAYROLL_TEXT
 
-    retrieved, stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+    retrieved, stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT)
 
     assert retrieved[0].page_number == 1  # the payroll page, found by the rewrite
     assert retrieved[0].similarity < 0.99  # cosine to the leave question, not to the rewrite
@@ -172,14 +180,14 @@ def test_rewrite_searches_the_rewritten_query(fake_service, fake_llm, make_pdf):
 
 @pytest.mark.parametrize("strategy", STRATEGIES)
 def test_multi_query_searches_every_phrasing(fake_service, fake_llm, make_pdf, strategy):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT, INVOICE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT, INVOICE_TEXT]), "leave.pdf")
     use_strategy(fake_service, strategy)
     fake_service.settings = fake_service.settings.model_copy(
         update={"query_transform": "multi_query", "retrieval_top_k": 3}
     )
     fake_llm.alternatives = [INVOICE_TEXT, PAYROLL_TEXT]
 
-    retrieved, _stage_seconds = fake_service.retrieve(LEAVE_TEXT)
+    retrieved, _stage_seconds = fake_service.retrieve(OPERATOR, LEAVE_TEXT)
 
     assert {chunk.page_number for chunk in retrieved} == {1, 2, 3}  # each phrasing found its page
 
@@ -194,10 +202,10 @@ def test_neighbor_expansion_changes_the_context_not_the_retrieval(fake_service, 
         }
     )
     long_page = "\n".join(f"Line {number} of the leave policy text." for number in range(45))
-    fake_service.ingest(make_pdf([long_page]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([long_page]), "leave.pdf")
     assert fake_service.vector_index.count() > 1  # several chunks on one page
 
-    answer, retrieved, stage_seconds = fake_service.ask_with_details("leave policy")
+    answer, retrieved, stage_seconds = fake_service.ask_with_details(OPERATOR, "leave policy")
 
     expanded = answer.sources[0]
     assert retrieved[0].text in expanded.text  # retrieval metrics see the plain chunk
