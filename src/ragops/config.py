@@ -115,6 +115,15 @@ class Settings(BaseSettings):
     answer_cache_ttl_seconds: float = Field(default=3600.0, gt=0)
     max_context_tokens: int = Field(default=6000, gt=0)  # sources sent to the LLM, estimated
     # Includes thinking tokens, so it also caps what thinking can cost.
+    # Reliability of chat calls (M8.3 part 2, ADR-0024). A person is waiting, so the answer,
+    # the follow-up rewrite and the question's embedding give up sooner than ingestion does
+    # (which keeps the patient 60 s x 5 attempts of build_http_options).
+    interactive_timeout_seconds: float = Field(default=20.0, gt=0)
+    interactive_max_attempts: int = Field(default=2, ge=1, le=5)
+    # A second model for answers, tried once when the generation model fails with a server
+    # error, a timeout or a rate limit (never for judges or vision). None = no fallback. It
+    # needs a price in model_prices, like every configured model.
+    generation_fallback_model: str | None = Field(default=None, min_length=1)
     generation_max_output_tokens: int = Field(default=1024, gt=0)
     generation_thinking_level: Literal["minimal", "low", "medium", "high"] = "minimal"
     # Answer judges (P2). Fixed, so judge results stay comparable between runs; claim lists
@@ -297,6 +306,8 @@ class Settings(BaseSettings):
             self.embedding_model,
             self.vision_model,
         ]
+        if self.generation_fallback_model is not None:
+            configured_models.append(self.generation_fallback_model)
         for model_name in configured_models:
             if model_name not in self.model_prices:
                 raise ValueError(
