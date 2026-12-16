@@ -24,6 +24,7 @@ from ragops.api_client import ApiError, ClientSettings, RagOpsClient
 from ragops.logging_setup import configure_logging
 from ragops.presentation import (
     answer_lines,
+    cited_assets,
     context_heading,
     document_line,
     friendly_error,
@@ -144,9 +145,21 @@ def show_sidebar(client: RagOpsClient) -> None:
         st.rerun()
 
 
-# One question and its answer: sentences, sources, the retrieved context, how it was
-# answered and the trace id.
-def show_turn(question: str, answer: ChatOut) -> None:
+# The PNG of a cited table, figure or scanned page, fetched once per browser session; None
+# when the API refuses it (the document was deleted or unshared since).
+def thumbnail(client: RagOpsClient, asset_id: str) -> bytes | None:
+    thumbnails = st.session_state.setdefault("thumbnails", {})
+    if asset_id not in thumbnails:
+        try:
+            thumbnails[asset_id] = client.asset_image(asset_id)
+        except ApiError:
+            thumbnails[asset_id] = None
+    return thumbnails[asset_id]
+
+
+# One question and its answer: sentences, sources with thumbnails of cited tables and
+# figures, the retrieved context, how it was answered and the trace id.
+def show_turn(client: RagOpsClient, question: str, answer: ChatOut) -> None:
     with st.chat_message("user"):
         st.text(question)
     with st.chat_message("assistant"):
@@ -154,6 +167,12 @@ def show_turn(question: str, answer: ChatOut) -> None:
             st.text(line)
         for line in source_lines(answer):
             st.text(line)
+        # Our own PNG bytes, never a URL from the model; the label is plain text.
+        for source_id, asset_id in cited_assets(answer):
+            picture = thumbnail(client, asset_id)
+            if picture is not None:
+                st.text(f"{source_id} as printed:")
+                st.image(picture, width=320)
         with st.expander("Retrieved context"):
             for position, source in enumerate(answer.sources):
                 st.text(context_heading(position, source))
@@ -196,7 +215,7 @@ def main() -> None:
             error_message = friendly_error(error)
 
     for past_question, answer in history:
-        show_turn(past_question, answer)
+        show_turn(client, past_question, answer)
     if error_message is not None:
         st.error(error_message)
 

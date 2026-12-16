@@ -31,7 +31,7 @@ from pathlib import Path
 
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
-from ragops.db.assets import AssetRepository
+from ragops.db.assets import AssetNotFoundError, AssetRepository
 from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
@@ -52,6 +52,7 @@ from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import (
     AclEntry,
     Answer,
+    AssetRecord,
     Chunk,
     ConversationRecord,
     DocumentRecord,
@@ -270,6 +271,29 @@ class RagService:
     def get_document(self, access: AccessContext, document_id: str) -> DocumentRecord:
         self._require(access, document_id, "read")
         return self.registry.get(document_id)
+
+    # The tables, figures and scanned pages of a document's ready version (its newest version
+    # until one is ready), in reading order, for a document the caller may read (M6.4).
+    @_as_caller
+    def list_assets(self, access: AccessContext, document_id: str) -> list[AssetRecord]:
+        record = self._require(access, document_id, "read")
+        return self.assets.for_version(record.current_version_id or record.version_id)
+
+    # One asset's PNG, for a caller who may read its document. A missing asset, one of
+    # another tenant, an unreadable document and a missing image all look the same: not found.
+    @_as_caller
+    def asset_image(self, access: AccessContext, asset_id: str) -> bytes:
+        asset = self.assets.get(asset_id)
+        if asset is None or asset.tenant_id != access.tenant_id or not asset.has_image:
+            raise AssetNotFoundError("That asset does not exist.")
+        try:
+            self._require(access, asset.document_id, "read")
+        except DocumentNotFoundError as error:
+            raise AssetNotFoundError("That asset does not exist.") from error
+        path = self.file_store.asset_path(asset.document_version_id, asset.id)
+        if not path.exists():
+            raise AssetNotFoundError("That asset does not exist.")
+        return path.read_bytes()
 
     # The jobs of a document the caller may read, newest first.
     @_as_caller

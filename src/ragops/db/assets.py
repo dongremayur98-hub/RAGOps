@@ -16,6 +16,10 @@ from ragops.db.tables import DocumentAsset, iso_utc, utc_now
 from ragops.models import AssetRecord
 
 
+class AssetNotFoundError(LookupError):
+    """No asset has this id, or the caller may not read its document."""
+
+
 @dataclass(frozen=True)
 class AssetDraft:
     """An asset made during ingestion, before it is stored."""

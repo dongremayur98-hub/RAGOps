@@ -18,13 +18,17 @@ from ragops.providers.gemini import EMBEDDING_CALL_KIND, UsageLimitError
 from ragops.service import build_service
 
 
-# Describes a ready document in one line: size, chunks and time taken.
-def describe_ingested(result) -> str:
+# Describes a ready document in one line: size, chunks, time taken, and what its calls
+# (embeddings, and vision when OCR or figures are on) would cost at paid-tier prices, in all
+# and per page.
+def describe_ingested(result, cost_usd: float) -> str:
     record = result.record
     seconds = sum(result.stage_seconds.values())
+    cost_per_page = cost_usd / max(record.page_count, 1)
     return (
         f"ready    {record.page_count} pages, {record.chunk_count} chunks,"
-        f" {result.empty_pages} empty pages, {seconds:.1f}s"
+        f" {result.empty_pages} empty pages, {seconds:.1f}s,"
+        f" ${cost_usd:.4f} (${cost_per_page:.6f} a page)"
     )
 
 
@@ -46,8 +50,12 @@ def main() -> int:
     spent_before = service.usage_ledger.spent_today_usd()
 
     counts = {"ingested": 0, "skipped": 0, "failed": 0}
+    pages_ingested = 0
     for position, pdf_path in enumerate(pdf_paths, start=1):
         label = f"[{position}/{len(pdf_paths)}] {pdf_path.relative_to(folder)}"
+        # shortcut: the cost is the ledger's change, so another process spending at the same
+        # time (the API) is counted here too; measure with nothing else running.
+        spent_before_file = service.usage_ledger.spent_today_usd()
         try:
             result = service.ingest(operator_access(), pdf_path, pdf_path.name)
         except UsageLimitError as error:
@@ -62,8 +70,10 @@ def main() -> int:
             continue
 
         if result.ingested:
-            print(f"{label}: {describe_ingested(result)}")
+            cost_usd = service.usage_ledger.spent_today_usd() - spent_before_file
+            print(f"{label}: {describe_ingested(result, cost_usd)}")
             counts["ingested"] += 1
+            pages_ingested += result.record.page_count
         else:
             print(f"{label}: skipped  already {result.record.status}")
             counts["skipped"] += 1
@@ -73,7 +83,8 @@ def main() -> int:
     print(
         f"\n{counts['ingested']} ingested, {counts['skipped']} skipped, {counts['failed']} failed."
         f" Embedding requests this run: {requests_this_run},"
-        f" estimated paid-tier cost ${spent_this_run:.4f}."
+        f" estimated paid-tier cost ${spent_this_run:.4f}"
+        f" (${spent_this_run / max(pages_ingested, 1):.6f} a page ingested)."
     )
     return 1 if counts["failed"] else 0
 

@@ -77,6 +77,7 @@ class CitationOut(Record):
     filename: str
     title: str
     page_number: int
+    asset_id: str | None = None  # the table, figure or page image cited (GET /assets/{id}/image)
 
 
 class SentenceOut(Record):
@@ -95,6 +96,22 @@ class SourceOut(BaseModel):
     page_number: int  # the section number for DOCX and Markdown files
     similarity: float
     text: str
+    kind: str = "text"  # text, ocr, table or figure
+    asset_id: str | None = None  # the asset it was made from, if any
+
+
+class AssetOut(Record):
+    """A table, figure or scanned page of a document (P6), without its image."""
+
+    id: str
+    document_id: str
+    kind: str  # page_image, table or figure
+    page_number: int
+    bbox: list[float] | None  # [x0, y0, x1, y1] in PDF points; None for a whole page
+    has_image: bool  # GET /assets/{id}/image returns it
+    extracted_markdown: str | None
+    description: str | None
+    produced_by: str
 
 
 class ChatOut(BaseModel):

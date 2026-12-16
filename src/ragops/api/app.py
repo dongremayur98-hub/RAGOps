@@ -28,7 +28,7 @@ from typing import Annotated
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
 from ragops.api.accounts import SelfChangeError
@@ -36,6 +36,7 @@ from ragops.api.accounts import router as accounts_router
 from ragops.api.schemas import (
     AclEntryIo,
     AclIn,
+    AssetOut,
     ChatIn,
     ChatOut,
     ConversationDetailOut,
@@ -55,6 +56,7 @@ from ragops.api.security import (
 from ragops.auth.access import PermissionDeniedError
 from ragops.auth.passwords import WeakPasswordError
 from ragops.config import Settings
+from ragops.db.assets import AssetNotFoundError
 from ragops.db.conversations import ConversationNotFoundError
 from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
@@ -83,6 +85,7 @@ _USER_ERRORS = (
     (IngestionError, 400, "invalid_file"),
     (InvalidQuestionError, 400, "invalid_question"),
     (DocumentNotFoundError, 404, "not_found"),
+    (AssetNotFoundError, 404, "not_found"),
     (ConversationNotFoundError, 404, "not_found"),
     (JobNotFoundError, 404, "not_found"),
     (InvalidAclError, 400, "invalid_request"),
@@ -294,6 +297,22 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         saved = service.set_acl(access, document_id, entries)
         return [AclEntryIo.model_validate(entry) for entry in saved]
 
+    # The tables, figures and scanned pages of a document the caller may read (M6.4).
+    @app.get("/documents/{document_id}/assets", response_model=list[AssetOut])
+    def list_assets(document_id: str, access: ViewerAccess):
+        assets = service.list_assets(access, document_id)
+        return [AssetOut.model_validate(asset) for asset in assets]
+
+    # An asset's picture, for thumbnails next to a citation. nosniff, so a browser never
+    # treats it as anything but a PNG.
+    @app.get("/assets/{asset_id}/image")
+    def asset_image(asset_id: str, access: ViewerAccess):
+        return Response(
+            service.asset_image(access, asset_id),
+            media_type="image/png",
+            headers={"X-Content-Type-Options": "nosniff", "Cache-Control": "private, max-age=300"},
+        )
+
     @app.get("/jobs/{job_id}", response_model=JobOut)
     def get_job(job_id: str, access: ViewerAccess):
         return JobOut.model_validate(service.get_job(access, job_id))
@@ -325,6 +344,8 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
                     page_number=chunk.page_number,
                     similarity=chunk.similarity,
                     text=chunk.text,
+                    kind=chunk.kind,
+                    asset_id=chunk.asset_id,
                 )
             )
         return ChatOut(
