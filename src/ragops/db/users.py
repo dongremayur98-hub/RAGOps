@@ -116,6 +116,16 @@ class UserRepository:
                 return None
             return _user_record(user, self._group_ids(session, user.id))
 
+    # The id of the user with this email in the tenant, or None. Failed logins name the
+    # account they tried in the audit log by this id, never by the email.
+    def user_id_for_email(self, tenant_id: str, email: str) -> str | None:
+        with tenant_scope(tenant_id), Session(self.engine) as session:
+            return session.scalar(
+                select(User.id).where(
+                    User.tenant_id == tenant_id, User.email == normalize_email(email)
+                )
+            )
+
     # Changes a user's role and/or active flag; None leaves that field as it is.
     def update_user(
         self, tenant_id: str, user_id: str, role: str | None = None, is_active: bool | None = None

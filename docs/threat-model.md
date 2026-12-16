@@ -55,7 +55,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 |---|---|---|---|---|
 | S1 | Someone calls the API as another user | Bearer JWT on every route except `/health`, `/ready` and login. Roles and groups are looked up on the server, never read from the token | built (M5.2) | 401 on every route without a valid token (the test walks the OpenAPI schema, so a new route can't skip it) |
 | S2 | Forged or altered token | HS256 pinned (no `none`, no algorithm from the header); signature, expiry and issued-at checked; the secret is at least 32 bytes and comes from settings, never git | built (M5.2) | Token tests: expired, tampered, wrong algorithm, wrong secret |
-| S3 | Password guessing | Argon2 hashes (pwdlib); a dummy hash is checked for unknown users so timing doesn't reveal which emails exist; per-user and per-tenant rate limits | built (M5.2); rate limits M5.4 | Login tests; rate-limit tests |
+| S3 | Password guessing | Argon2 hashes (pwdlib); a dummy hash is checked for unknown users so timing doesn't reveal which emails exist; login attempts limited per account (email and tenant, 10 a minute by default); every failure audited with the account's id | built (M5.2, limits and audit M5.4) | Login tests; `tests/security/test_audit_trail.py::test_logins_are_rate_limited_per_account` |
 | S4 | A disabled user keeps a valid token | The user row is read on every request; an inactive user is refused | built (M5.2) | Test: deactivate, then call |
 
 ### Tampering
@@ -65,13 +65,13 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 | T1 | A user changes another tenant's or another user's data | Every write checks the tenant and the document permission (write or admin) in SQL; Row-Level Security on PostgreSQL | built (M5.3) | 403/404 tests per write route; Row-Level Security tests in CI |
 | T2 | Path traversal through a filename | The user's filename is stored as data only; files live under `<version uuid>/original.<validated extension>` | built (M1.2, M4.5) | `test_file_store.py` |
 | T3 | Malicious files (zip bombs, broken PDFs, huge uploads) | Magic bytes, size, page and section limits; DOCX expansion limit; uploads streamed with a size cap; parsing runs in the worker | built (M1.1, M4.4, M4.5) | `test_validation.py`, `test_api.py` |
-| T4 | Editing or deleting audit events | Insert-only: the app's PostgreSQL role has INSERT and SELECT only, and triggers refuse UPDATE and DELETE on both databases | M5.4 | Audit tests |
+| T4 | Editing or deleting audit events | Insert-only: triggers refuse UPDATE and DELETE on both databases (and TRUNCATE on PostgreSQL, migration 0006), and the app's PostgreSQL role is refused UPDATE, DELETE and TRUNCATE on the table | built (M5.4) | `test_audit_log.py::test_events_cannot_be_changed_or_deleted`; `test_row_level_security.py::test_the_app_role_cannot_change_the_schema` |
 
 ### Repudiation
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| R1 | A user denies uploading, deleting, sharing or asking | An audit event for every write, admin action, login and query: actor, tenant, action, resource ids, outcome, request id. Never text | M5.4 | Test that every write route records an event; canary check that events hold no text |
+| R1 | A user denies uploading, deleting, sharing or asking | An audit event for every upload, delete request, purge, sharing change, question (documents retrieved and cited), refused document access, login and user or group change: actor, tenant, action, resource id, outcome, request id. Never text; admins read it at `GET /audit` | built (M5.4) | `tests/security/test_audit_trail.py` (every action, plus a canary check that events hold no text, question or email) |
 
 ### Information disclosure
 
@@ -79,9 +79,9 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 |---|---|---|---|---|
 | I1 | Retrieval returns another tenant's or an unreadable document's chunks | `AccessContext` is a required argument of every retrieval function. Pre-filter: readable document ids in the SQL or Chroma `where`. Underneath: Row-Level Security (PostgreSQL). After: a post-filter assertion that fails the request and logs any chunk outside the readable set | built (M5.3) | `tests/security/test_access_canaries.py` on vector, BM25, both hybrids, rewrite, multi-query, rerank and context expansion; `test_chunk_index.py::test_searches_stay_inside_the_scope` |
 | I2 | Leaks through citations, conversation history or listings | Citations come only from retrieved chunks; conversations are read by owner and tenant; document lists and reads are filtered by the readable set | built (M1.4, M4.4, M5.3) | Canary suite on citations, stored chats (hidden after a revoke), `/documents`, `/jobs`, `/chat` |
-| I3 | Document or question text in logs and traces | Logs carry ids, hashes, scores and timings; traces store a SHA-256 of the question, not its text. From M5.4, questions are masked with `redact_pii` wherever text must be kept | built; M5.4 | `tests/security/test_leaks_logs_and_traces.py` |
+| I3 | Document or question text in logs and traces | Logs carry ids, hashes, scores and timings; traces store a SHA-256 of the question, not its text. For debugging only, `trace_masked_questions` adds the question masked by `redact_pii` (emails, phones, card and SSN numbers, IPs); off by default | built (M5.4 masking) | `tests/security/test_leaks_logs_and_traces.py`; `test_redaction.py`; `test_audit_trail.py::test_masked_questions_reach_traces_only_when_switched_on` |
 | I4 | Details in error responses | One error shape; user-facing messages only for expected errors; a 500 says "something went wrong" plus the request id | built (M4.4) | `test_api.py::test_unexpected_errors_reveal_nothing`, canary error test |
-| I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows; from M5.4 it also redacts stored answers that cited it and records an audit event | built (M4.3; stored answers hidden on read, M5.3); M5.4 | Canary deletion test (passes since M5.3) |
+| I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows, replaces every stored answer that cited it (and the citations' file names), and records an audit event | built (M4.3; hidden on read, M5.3; redacted at rest, M5.4) | Canary deletion test; `test_audit_trail.py::test_a_purge_removes_the_document_from_stored_answers` |
 | I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4, M5.3); red-team suite M5.5 | `test_streamlit_app.py` (literal markdown); red-team tests |
 | I7 | Third parties see confidential text | Free tier means public documents only (banner in the UI); billing before private documents. Cohere reranking is off by default | built (policy) | Checklist before the first private document |
 | I8 | Secrets leak | `SecretStr` settings, `.env` ignored by git, never logged, not in evaluation snapshots | built (M0.3, M2.5) | `test_config.py`, `test_runner.py` |
@@ -90,7 +90,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| D1 | Spending the Gemini budget | Daily call, text and cost caps that fail loudly; per-user and per-tenant rate limits on chat and upload | built (caps, M1.3); M5.4 | Cap tests; rate-limit tests |
+| D1 | Spending the Gemini budget | Daily call, text and cost caps that fail loudly; rate limits on chat (per user and per tenant) and uploads (per user), answered with 429 and Retry-After | built (caps M1.3, limits M5.4) | Cap tests; `test_rate_limit.py`; `test_audit_trail.py` rate-limit tests |
 | D2 | Huge inputs | Question length limit (2,000 characters), upload size cap, document filter of at most 100 ids | built | `test_service.py`, `test_api.py` |
 | D3 | Ingestion that never ends | Job leases, at most `job_max_attempts` attempts, doubling waits | built (M4.3) | `test_jobs.py` |
 
@@ -111,6 +111,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 - **The embedding cache** keeps vectors of deleted texts (keyed by a hash of the text). Vectors are partly invertible; the cache is local to the server and holds no text.
 - **Prompt injection** can't be fully prevented by filters. Containment (authorization before retrieval, no tools, plain-text output) limits what it can do. The heuristic detector only logs.
 - **One replica.** Rate limits are kept in memory per process. Two or more API replicas need a shared store (blueprint: Redis only then).
+- **Audit gaps.** A failed login for an unknown organization is only logged, because an audit event belongs to a tenant. The bootstrap command `python -m ragops.auth create-user` runs on the server and is not audited. Audit events are kept forever; there is no retention job yet.
 - **No TLS locally.** Production (P8) terminates TLS in front of the API.
 
 ## 6. The security test harness

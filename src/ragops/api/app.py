@@ -10,8 +10,12 @@ went wrong, with the request id to find the details in the log, never the detail
 
 Every route except /health, /ready and /auth/token needs a bearer token (M5.2,
 api/security.py): viewers read and ask, editors also upload and delete, admins also manage
-users and groups (api/accounts.py). The server still listens on localhost only (__main__.py)
-until production (P8) puts TLS in front of it.
+users and groups and read the audit log (api/accounts.py). The server still listens on
+localhost only (__main__.py) until production (P8) puts TLS in front of it.
+
+Chat, uploads and logins are rate-limited (M5.4, rate_limit.py): over a limit the answer is
+429 with a Retry-After header. The request id is also put in a context variable, so log
+lines and audit events made while serving the request carry it.
 """
 
 import logging
@@ -58,9 +62,11 @@ from ragops.db.jobs import JobNotFoundError
 from ragops.db.users import DuplicateNameError, UserNotFoundError
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
+from ragops.logging_setup import request_id_var
 from ragops.models import AclEntry
 from ragops.presentation import retrieval_details
 from ragops.providers.gemini import UsageLimitError
+from ragops.rate_limit import RateLimitedError, RateLimiter
 from ragops.service import InvalidAclError, InvalidQuestionError, RagService, build_service
 from ragops.worker import start_worker_thread
 
@@ -145,6 +151,9 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
 
     app = FastAPI(title="RAGOps", version="0.1.0", lifespan=lifespan)
     app.state.service = service  # for the routes and dependencies in other modules
+    limiter = RateLimiter()
+    app.state.rate_limiter = limiter
+    settings = service.settings
     app.include_router(accounts_router)
 
     @app.middleware("http")
@@ -152,7 +161,11 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         incoming = request.headers.get("X-Request-ID", "")
         request_id = incoming if _REQUEST_ID.match(incoming) else uuid.uuid4().hex
         request.state.request_id = request_id
-        response = await call_next(request)
+        token = request_id_var.set(request_id)
+        try:
+            response = await call_next(request)
+        finally:
+            request_id_var.reset(token)
         response.headers["X-Request-ID"] = request_id
         return response
 
@@ -173,6 +186,11 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     def handle_too_large(request: Request, _error_value: UploadTooLargeError):
         message = f"the file is larger than {service.settings.max_upload_mb} MB"
         return _error(request, 413, "file_too_large", message)
+
+    @app.exception_handler(RateLimitedError)
+    def handle_rate_limited(request: Request, error: RateLimitedError):
+        headers = {"Retry-After": str(error.retry_after)}
+        return _error(request, 429, "rate_limited", str(error), headers)
 
     @app.exception_handler(UsageLimitError)
     def handle_usage_limit(request: Request, error: UsageLimitError):
@@ -228,6 +246,9 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         file: Annotated[UploadFile, File()],
         document_id: Annotated[str | None, Form()] = None,
     ):
+        limiter.check(
+            f"upload:{access.tenant_id}:{access.user_id}", settings.uploads_per_minute_per_user
+        )
         filename = Path(file.filename or "upload.pdf").name
         max_bytes = service.settings.max_upload_mb * 1024 * 1024
         with tempfile.TemporaryDirectory() as folder:
@@ -281,6 +302,14 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     # comes with the passages it was based on and how it was answered, as the UI shows them.
     @app.post("/chat", response_model=ChatOut)
     def chat(body: ChatIn, access: ViewerAccess):
+        # The user's limit first, so a request it refuses doesn't use up the tenant's.
+        limiter.check(
+            f"chat:user:{access.tenant_id}:{access.user_id}",
+            settings.chat_requests_per_minute_per_user,
+        )
+        limiter.check(
+            f"chat:tenant:{access.tenant_id}", settings.chat_requests_per_minute_per_tenant
+        )
         conversation, answer, stage_seconds = service.chat(
             access, body.question, body.conversation_id, body.document_ids
         )

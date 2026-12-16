@@ -14,6 +14,9 @@ from pathlib import Path
 # The trace id of the question being answered. A ContextVar keeps it separate per thread,
 # so two Streamlit sessions answering at once never mix their ids.
 trace_id_var: ContextVar[str] = ContextVar("trace_id", default="-")
+# The id of the API request being served (its X-Request-ID), set by the API's middleware;
+# "-" outside a request (scripts, the worker). Log lines and audit events carry it.
+request_id_var: ContextVar[str] = ContextVar("request_id", default="-")
 
 
 class JsonFormatter(logging.Formatter):
@@ -26,6 +29,7 @@ class JsonFormatter(logging.Formatter):
             "logger": record.name,
             "message": record.getMessage(),
             "trace_id": trace_id_var.get(),
+            "request_id": request_id_var.get(),
         }
         entry.update(getattr(record, "fields", {}))
         if record.exc_info:

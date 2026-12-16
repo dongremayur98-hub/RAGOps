@@ -23,6 +23,10 @@ from ragops.models import Answer, Citation, ConversationRecord, MessageRecord
 
 # A conversation's title is its first question, cut to this many characters.
 MAX_TITLE_CHARS = 80
+# What a stored answer becomes once a document it cites is purged (M5.4), and its
+# citations' file name.
+REMOVED_ANSWER = "This answer was removed with a deleted document it cited."
+REMOVED_FILENAME = "[deleted]"
 
 
 class ConversationNotFoundError(LookupError):
@@ -220,3 +224,26 @@ class ConversationRepository:
                 .where(Conversation.id == conversation_id)
                 .values(updated_at=answered_at)
             )
+
+    # Removes what a purged document left in stored answers (M5.4, secure deletion): every
+    # answer citing it becomes REMOVED_ANSWER, and its citations lose their file name and
+    # title. Questions stay: they are the user's own words. Safe to repeat. Returns how many
+    # answers cite the document.
+    def redact_citing(self, document_id: str) -> int:
+        with Session(self.engine) as session, session.begin():
+            message_ids = session.scalars(
+                select(MessageCitation.message_id)
+                .where(MessageCitation.document_id == document_id)
+                .distinct()
+            ).all()
+            if not message_ids:
+                return 0
+            session.execute(
+                update(Message).where(Message.id.in_(message_ids)).values(content=REMOVED_ANSWER)
+            )
+            session.execute(
+                update(MessageCitation)
+                .where(MessageCitation.message_id.in_(message_ids))
+                .values(filename=REMOVED_FILENAME, title=None)
+            )
+            return len(message_ids)

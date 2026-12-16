@@ -15,6 +15,7 @@ from datetime import UTC, datetime
 
 from pgvector.sqlalchemy import VECTOR
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     Computed,
     DateTime,
@@ -53,6 +54,8 @@ PRINCIPAL_TYPES = ("user", "group", "tenant")
 # "write" also allows reading; changing a document needs the editor role as well.
 PERMISSIONS = ("read", "write")
 JOB_KINDS = ("ingest", "purge")
+# How an audited action ended: done, refused by an authorization check, or failed (M5.4).
+AUDIT_OUTCOMES = ("success", "denied", "failure")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
 
@@ -332,4 +335,31 @@ class ChunkRow(Base):
         ),
         Index("chunks_text_search", "text_search", postgresql_using="gin"),
         Index("chunks_by_document", "collection_name", "document_id"),
+    )
+
+
+class AuditEvent(Base):
+    """One security-relevant action (M5.4): who did what to which resource, and how it ended.
+
+    Insert-only: database triggers refuse UPDATE and DELETE (migration 0006), and on
+    PostgreSQL the app's role is also refused those privileges (db/app_role.py). An event
+    holds ids only, never document text, questions, answers or email addresses.
+    """
+
+    __tablename__ = "audit_events"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    actor_user_id: Mapped[str | None] = mapped_column(String(36))  # None: a worker or unknown
+    action: Mapped[str] = mapped_column(String(50))
+    resource_type: Mapped[str | None] = mapped_column(String(20))
+    resource_id: Mapped[str | None] = mapped_column(String(120))
+    outcome: Mapped[str] = mapped_column(String(10))
+    request_id: Mapped[str | None] = mapped_column(String(64))
+    details: Mapped[dict] = mapped_column(JSON)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        CheckConstraint(_one_of("outcome", AUDIT_OUTCOMES), name="audit_outcome_known"),
+        Index("audit_by_tenant", "tenant_id", "created_at"),
     )

@@ -12,6 +12,10 @@ first argument and runs inside the caller's tenant scope (Row-Level Security on 
 Retrieval first turns the caller into a SearchScope, the documents they may read, chosen in
 SQL; every chunk index search takes that scope, and a chunk from outside it is refused
 (AccessViolationError) rather than shown. Scripts act as operator_access().
+
+Audit (M5.4): uploads, delete requests, purges, sharing changes, every question and every
+refused document access are recorded in the insert-only audit log (db/audit.py), by id only.
+A purge also removes the purged document's traces from stored answers.
 """
 
 import functools
@@ -27,6 +31,7 @@ from pathlib import Path
 
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
+from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
@@ -56,6 +61,7 @@ from ragops.models import (
     Submission,
 )
 from ragops.providers.gemini import GeminiProvider, build_client
+from ragops.redaction import redact_pii
 from ragops.retrieval.context import expand_with_neighbors
 from ragops.retrieval.fusion import reciprocal_rank_fusion, relative_score_fusion
 from ragops.retrieval.query_transform import (
@@ -137,6 +143,7 @@ class RagService:
         jobs: JobQueue,
         conversations: ConversationRepository,
         users: UserRepository,
+        audit: AuditLog,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
@@ -154,6 +161,7 @@ class RagService:
         self.jobs = jobs
         self.conversations = conversations
         self.users = users  # logins, roles and groups (M5.2)
+        self.audit = audit  # the insert-only audit log (M5.4)
         self.file_store = file_store
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
@@ -183,10 +191,12 @@ class RagService:
             file_store=self.file_store,
             document_id=document_id,
         )
+        shared_with_uploader = False
         if not created and self.registry.permission(access, record.id) is None:
             # The tenant already has this exact file in a document the caller may not read.
             # They hold its bytes, so letting them read it reveals nothing new.
             self.registry.grant(record.id, AclEntry("user", access.user_id, "read"))
+            shared_with_uploader = True
         job = None
         if needs_ingest:
             # A version gets one ingest job at a time; a repeated upload reuses it.
@@ -196,6 +206,17 @@ class RagService:
                 job = self.jobs.enqueue(
                     "ingest", record.id, record.version_id, attempts, tenant_id=record.tenant_id
                 )
+        self._audit(
+            access,
+            "document.upload",
+            record.id,
+            details={
+                "version_id": record.version_id,
+                "created": created,
+                "job_id": None if job is None else job.id,
+                "shared_with_uploader": shared_with_uploader,
+            },
+        )
         return Submission(record=record, created=created, job=job)
 
     # Ingests one uploaded file now (scripts, the Streamlit page, tests): submits it, then runs
@@ -271,9 +292,11 @@ class RagService:
     def request_delete(self, access: AccessContext, document_id: str) -> JobRecord:
         record = self._require(access, document_id, "write")
         self.registry.soft_delete(document_id)
-        return self.jobs.enqueue(
+        job = self.jobs.enqueue(
             "purge", document_id, None, self.settings.job_max_attempts, tenant_id=record.tenant_id
         )
+        self._audit(access, "document.delete", document_id, details={"job_id": job.id})
+        return job
 
     # Deletes a document completely now: hides it, then runs its purge job here.
     @_as_caller
@@ -309,7 +332,12 @@ class RagService:
             if not known:
                 raise InvalidAclError(f"no {entry.principal_type} {entry.principal_id} here")
         self.registry.replace_acl(document_id, entries)
-        return self.registry.acl(document_id)
+        saved = self.registry.acl(document_id)
+        grants = []
+        for entry in saved:
+            grants.append([entry.principal_type, entry.principal_id, entry.permission])
+        self._audit(access, "document.share", document_id, details={"grants": grants})
+        return saved
 
     # The caller's conversations, the most recently active first.
     @_as_caller
@@ -345,13 +373,47 @@ class RagService:
     # permission and the editor role). An unknown, deleted or unshared document is
     # DocumentNotFoundError, so its existence isn't revealed; one they may only read is
     # PermissionDeniedError when they try to change it.
+    # Either refusal is recorded in the audit log as denied.
     def _require(self, access: AccessContext, document_id: str, needed: str) -> DocumentRecord:
         permission = self.registry.permission(access, document_id)
         if permission is None:
+            self._audit_denied(access, needed, document_id, "not_found")
             raise DocumentNotFoundError("That document does not exist.")
         if needed == "write" and (permission != "write" or not access.has_role("editor")):
+            self._audit_denied(access, needed, document_id, "read_only")
             raise PermissionDeniedError("You may read this document but not change it.")
         return self.registry.get(document_id)
+
+    # Records an action of the caller in the audit log.
+    def _audit(
+        self,
+        access: AccessContext,
+        action: str,
+        resource_id: str | None = None,
+        *,
+        resource_type: str | None = "document",
+        details: dict | None = None,
+    ) -> None:
+        self.audit.record(
+            access.tenant_id,
+            access.user_id,
+            action,
+            resource_type=resource_type if resource_id is not None else None,
+            resource_id=resource_id,
+            details=details,
+        )
+
+    # Records a refused document access ("read" or "write") in the audit log.
+    def _audit_denied(self, access: AccessContext, needed: str, document_id: str, reason: str):
+        self.audit.record(
+            access.tenant_id,
+            access.user_id,
+            f"document.{needed}",
+            outcome="denied",
+            resource_type="document",
+            resource_id=document_id,
+            details={"reason": reason},
+        )
 
     # Claims and runs the oldest due job of any tenant, for a worker, then runs it inside its
     # tenant's scope. Returns the job as claimed, or None when there was nothing to do. A
@@ -376,7 +438,15 @@ class RagService:
             if job.kind == "ingest":
                 outcome = self._run_ingest(job)
             else:
-                self._purge_document(job.document_id)
+                redacted_answers = self._purge_document(job.document_id)
+                self.audit.record(
+                    job.tenant_id,
+                    None,
+                    "document.purge",
+                    resource_type="document",
+                    resource_id=job.document_id,
+                    details={"job_id": job.id, "redacted_answers": redacted_answers},
+                )
                 outcome = (0, {})
         except BaseException as error:  # BaseException: Ctrl-C still leaves the job retryable
             logger.warning("job failed", extra={"fields": {**fields, "error": repr(error)}})
@@ -428,8 +498,9 @@ class RagService:
             self.registry.delete_version(version_id)
 
     # Removes a deleted document completely: every version is marked "deleting", then the
-    # chunks and stored files go, and the rows last. Every step is safe to repeat.
-    def _purge_document(self, document_id: str) -> None:
+    # chunks and stored files go, then stored answers citing it are redacted, and the rows
+    # go last. Every step is safe to repeat. Returns how many stored answers cite it.
+    def _purge_document(self, document_id: str) -> int:
         version_ids = self.registry.version_ids(document_id)
         for version_id in version_ids:
             self.registry.update_status(version_id, "deleting")
@@ -439,7 +510,9 @@ class RagService:
         remaining = self.vector_index.count(document_id)
         if remaining != 0:  # keep the rows ("deleting"), so the purge can be repeated
             raise RuntimeError(f"{remaining} chunks of document {document_id} remain")
+        redacted_answers = self.conversations.redact_citing(document_id)
         self.registry.delete(document_id)
+        return redacted_answers
 
     # Answers a question from the indexed documents (or only those in document_ids), with
     # page citations, or abstains. One trace record is written per question.
@@ -536,6 +609,11 @@ class RagService:
                     self.settings,
                 )
             )
+            self._audit(
+                access,
+                "query",
+                details=_query_details(document_ids, retrieved, answer),
+            )
             logger.info(
                 "question answered",
                 extra={
@@ -571,6 +649,7 @@ class RagService:
         scope = self._search_scope(access, document_ids)
         retrieved, retrieve_seconds = self._retrieve_in(scope, question)
         stage_seconds.update(retrieve_seconds)
+        self._audit(access, "query", details=_query_details(document_ids, retrieved))
         return retrieved, stage_seconds
 
     # The search scope of one question: the caller's tenant and the ready documents they may
@@ -744,13 +823,36 @@ def _add_seconds(stage_seconds: dict[str, float], stage: str, started: float) ->
     stage_seconds[stage] = stage_seconds.get(stage, 0.0) + time.perf_counter() - started
 
 
+# A query's audit details: the documents searched (when filtered), retrieved and, for an
+# answer, cited, by id; never the question or any text.
+def _query_details(
+    document_ids: list[str] | None, retrieved: list[RetrievedChunk], answer: Answer | None = None
+) -> dict:
+    retrieved_ids = set()
+    for chunk in retrieved:
+        retrieved_ids.add(chunk.document_id)
+    details = {
+        "document_filter": None if document_ids is None else sorted(document_ids),
+        "retrieved_document_ids": sorted(retrieved_ids),
+    }
+    if answer is not None:
+        cited_ids = set()
+        for citation in answer.citations:
+            cited_ids.add(citation.document_id)
+        details["cited_document_ids"] = sorted(cited_ids)
+        details["answer_found"] = answer.answer_found
+        details["trace_id"] = answer.trace_id
+    return details
+
+
 # Returns a copy of the answer carrying its trace id (Answer is frozen).
 def _with_trace_id(answer: Answer, trace_id: str) -> Answer:
     return replace(answer, trace_id=trace_id)
 
 
 # The trace record of one question: ids, scores, timings, tokens and cost. It never holds
-# the question or document text: the question is kept only as a hash and a length.
+# the question or document text: the question is kept only as a hash and a length, plus,
+# when trace_masked_questions is on (debugging), with personal data masked.
 def _trace_record(
     access,
     trace_id,
@@ -767,7 +869,7 @@ def _trace_record(
         retrieved_entries.append(
             {"chunk_id": chunk.chunk_id, "similarity": round(chunk.similarity, 4)}
         )
-    return {
+    record = {
         "trace_id": trace_id,
         "time": datetime.now(UTC).isoformat(),
         "tenant_id": access.tenant_id,
@@ -794,6 +896,9 @@ def _trace_record(
         "cost_usd": answer.cost_usd,
         "stage_seconds": {name: round(value, 4) for name, value in stage_seconds.items()},
     }
+    if settings.trace_masked_questions:
+        record["question_masked"] = redact_pii(question)
+    return record
 
 
 # Creates the real parts, each with its own file or folder under settings.data_dir.
@@ -836,6 +941,7 @@ def build_service(settings: Settings) -> RagService:
         jobs=JobQueue(engine, settings.job_lease_seconds, settings.job_retry_seconds),
         conversations=ConversationRepository(engine),
         users=UserRepository(engine),
+        audit=AuditLog(engine),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),
