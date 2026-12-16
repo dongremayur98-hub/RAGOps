@@ -39,6 +39,16 @@ class PageTable:
 
 
 @dataclass(frozen=True)
+class PageFigure:
+    """A figure found on a PDF page (P6): a picture or a chart drawn as vector graphics."""
+
+    page_number: int
+    bbox: list[float]  # [x0, y0, x1, y1] in PDF points, as the page is shown
+    source: str  # "image" (an embedded picture) or "drawing" (vector graphics)
+    caption: str  # a caption-like line just below or above it ("Figure 2. ..."), or ""
+
+
+@dataclass(frozen=True)
 class Chunk:
     """A piece of one page's text, small enough to embed, with its document's metadata."""
 

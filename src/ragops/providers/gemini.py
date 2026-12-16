@@ -211,7 +211,12 @@ class GeminiProvider:
     # Asks the generation model for JSON matching schema (a pydantic model) and returns it
     # parsed. The budget and the daily LLM call cap are checked before anything is sent.
     def generate_json(
-        self, prompt: str, schema: type[BaseModel], *, system_instruction: str
+        self,
+        prompt: str,
+        schema: type[BaseModel],
+        *,
+        system_instruction: str,
+        images: list[bytes] | None = None,
     ) -> GenerationResult:
         return self._generate_json(
             prompt,
@@ -223,6 +228,7 @@ class GeminiProvider:
             kind=GENERATION_CALL_KIND,
             max_calls=self.settings.max_llm_calls_per_day,
             cap_variable="RAGOPS_MAX_LLM_CALLS_PER_DAY",
+            images=images,
         )
 
     # The same for the answer judges (evaluation only): the judge model, its own thinking
@@ -257,12 +263,12 @@ class GeminiProvider:
             kind=VISION_CALL_KIND,
             max_calls=self.settings.max_vision_calls_per_day,
             cap_variable="RAGOPS_MAX_VISION_CALLS_PER_DAY",
-            image_png=image_png,
+            images=[image_png],
         )
 
     # Checks the caps, sends one structured-output request, records its usage, and returns
     # the parsed reply. kind is the ledger label whose calls today count against max_calls.
-    # image_png, when given, is sent after the prompt.
+    # images (PNG bytes), when given, are sent after the prompt, in order.
     def _generate_json(
         self,
         prompt: str,
@@ -275,7 +281,7 @@ class GeminiProvider:
         kind: str,
         max_calls: int,
         cap_variable: str,
-        image_png: bytes | None = None,
+        images: list[bytes] | None = None,
     ) -> GenerationResult:
         self._check_budget()
         calls_today = self.ledger.calls_today(kind)
@@ -286,8 +292,10 @@ class GeminiProvider:
             )
 
         contents = prompt
-        if image_png is not None:
-            contents = [prompt, types.Part.from_bytes(data=image_png, mime_type="image/png")]
+        if images:
+            contents = [prompt]
+            for image in images:
+                contents.append(types.Part.from_bytes(data=image, mime_type="image/png"))
         try:
             response = self.client.models.generate_content(
                 model=model,

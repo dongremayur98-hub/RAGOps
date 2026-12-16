@@ -1,0 +1,18 @@
+# Figure chunks (M6.3) on the dev split: checks that figure descriptions don't push the right
+# text chunks out of the top results. A figure subset (charts whose answers are only in the
+# picture) needs 3-5 questions written by hand. Build the collection first: it finds each
+# version's figures locally and describes them with the vision model, at most
+# max_figures_per_document calls a document (count them with --dry-run):
+#   uv run python scripts/reindex.py --config eval/configs/figures.toml --dry-run
+# Compare with baseline-vector.toml.
+name = "figures"
+description = "Dev split, text plus figure-description chunks (collection ...-figures)."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+fusion_candidates = 30
+describe_figures = true

@@ -5,6 +5,7 @@ and fake Gemini parts (the fake_service fixture); no API calls.
 """
 
 import importlib.util
+import logging
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -184,3 +185,55 @@ def test_reindex_adds_tables_to_an_experiment_collection(fake_service, make_tabl
     [found, *_] = experiment.retrieve(OPERATOR, CAPTION + "\n" + TABLE_MARKDOWN)[0]
     assert (found.kind, found.asset_id) == ("table", asset.id)
     assert fake_service.registry.get(record.id).chunker_id == "sentence-512-64"
+
+
+class CrashingChild:
+    """Stands in for the table child process: dies on the pages in crash_on (each time it is
+    started there with the layout model, or always for pages in always_crash)."""
+
+    def __init__(self, crash_on, always_crash=()):
+        self.crash_on = set(crash_on)
+        self.always_crash = set(always_crash)
+        self.runs = []
+
+    def __call__(self, path, start_page, without_layout):
+        self.runs.append((start_page, sorted(without_layout)))
+        assert len(self.runs) <= 10, "find_tables keeps restarting the child"
+        tables = []
+        for page_number in range(start_page, 6):
+            layout = page_number not in without_layout
+            if page_number in self.always_crash or (page_number in self.crash_on and layout):
+                return tables, page_number
+            tables.append(SimpleNamespace(page_number=page_number))
+        return tables, None
+
+
+# A page that crashes the layout model is read again without it, and the rest after it.
+def test_a_crash_rereads_the_page_without_the_layout_model(caplog):
+    child = CrashingChild(crash_on={3})
+
+    with caplog.at_level(logging.WARNING, logger="ragops.ingestion.pdf_parser"):
+        tables = find_tables(Path("any.pdf"), run_child=child)
+
+    assert [table.page_number for table in tables] == [1, 2, 3, 4, 5]
+    assert child.runs == [(1, []), (3, [3])]
+    assert [r.fields["page"] for r in caplog.records if "crashed" in r.getMessage()] == [3]
+
+
+# A page that crashes even without the layout model is skipped; nothing else is lost.
+def test_a_page_that_always_crashes_is_skipped():
+    child = CrashingChild(crash_on=set(), always_crash={2})
+
+    tables = find_tables(Path("any.pdf"), run_child=child)
+
+    assert [table.page_number for table in tables] == [1, 3, 4, 5]
+    assert child.runs == [(1, []), (2, [2]), (3, [2])]
+
+
+# The child is a real process: a file it cannot open stops detection with a clear error.
+def test_the_child_reports_a_failure_before_any_page(tmp_path):
+    not_a_pdf = tmp_path / "broken.pdf"
+    not_a_pdf.write_bytes(b"not a pdf at all")
+
+    with pytest.raises(RuntimeError, match="table detection stopped"):
+        find_tables(not_a_pdf)

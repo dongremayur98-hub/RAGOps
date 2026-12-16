@@ -136,3 +136,44 @@ def table_chunks(
                 )
             )
     return chunks
+
+
+# Turns described figures into chunks, numbered on each page after its other chunks
+# (next_index: page number -> the first free chunk index). A description longer than
+# chunk_size is split by sentences like page text. A figure without a description
+# (decoration) makes none. figures are assets of kind "figure": page_number, id, description.
+def figure_chunks(
+    document_id: str,
+    filename: str,
+    title: str,
+    figures: list,
+    chunk_size: int,
+    chunk_overlap: int,
+    next_index: dict[int, int],
+    version_id: str | None = None,
+) -> list[Chunk]:
+    splitter = SentenceSplitter(
+        chunk_size=chunk_size, chunk_overlap=chunk_overlap, paragraph_separator="\n\n"
+    )
+    next_index = dict(next_index)
+    chunks = []
+    for figure in figures:
+        if not figure.description:
+            continue
+        for text in splitter.split_text(figure.description):
+            chunk_index = next_index.get(figure.page_number, 0)
+            next_index[figure.page_number] = chunk_index + 1
+            chunks.append(
+                Chunk(
+                    id=f"{version_id or document_id}:{figure.page_number}:{chunk_index}",
+                    document_id=document_id,
+                    filename=filename,
+                    title=title,
+                    page_number=figure.page_number,
+                    chunk_index=chunk_index,
+                    text=text,
+                    kind="figure",
+                    asset_id=figure.id,
+                )
+            )
+    return chunks

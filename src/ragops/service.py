@@ -602,7 +602,10 @@ class RagService:
 
             injection = _injection_report(asked, context)
             started = time.perf_counter()
-            answer = answer_question(question, context, self.settings, self.generate_json)
+            load_image = self._figure_image if self.settings.attach_figure_images else None
+            answer = answer_question(
+                question, context, self.settings, self.generate_json, load_image
+            )
             stage_seconds["answer"] = time.perf_counter() - started
 
             answer = _with_trace_id(answer, trace_id)
@@ -803,6 +806,15 @@ class RagService:
             return candidates
         stage_seconds["rerank"] = time.perf_counter() - started
         return [candidates[position] for position, _score in order]
+
+    # The picture of a figure chunk in an answer's context (attach_figure_images), or None.
+    # The chunk passed the caller's access checks; its asset must belong to the same document.
+    def _figure_image(self, chunk: RetrievedChunk) -> bytes | None:
+        asset = self.assets.get(chunk.asset_id)
+        if asset is None or not asset.has_image or asset.document_id != chunk.document_id:
+            return None
+        path = self.file_store.asset_path(asset.document_version_id, asset.id)
+        return path.read_bytes() if path.exists() else None
 
     # Removes control characters and extra whitespace, then checks the length.
     def _clean_question(self, question: str) -> str:

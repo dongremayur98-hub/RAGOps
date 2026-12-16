@@ -258,6 +258,21 @@ def test_read_image_json_sends_the_image_to_the_vision_model(tmp_path):
     assert ledger.calls_today(GENERATION_CALL_KIND) == 0
 
 
+# Figure pictures go with an answer request after the prompt, in order (P6), and count as an
+# answer call.
+def test_generate_json_can_send_images_after_the_prompt(tmp_path):
+    provider, client, ledger, _ = make_provider(tmp_path)
+
+    provider.generate_json(
+        "the prompt", Verdict, system_instruction="the rules", images=[b"first", b"second"]
+    )
+
+    prompt, first, second = client.models.generate_requests[0]["contents"]
+    assert prompt == "the prompt"
+    assert (first.inline_data.data, second.inline_data.data) == (b"first", b"second")
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 1
+
+
 # Reading a long scan must not use up the calls the app needs to answer questions.
 def test_read_image_json_stops_at_its_own_daily_cap(tmp_path):
     provider, client, ledger, _ = make_provider(
