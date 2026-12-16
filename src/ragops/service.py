@@ -31,6 +31,7 @@ from pathlib import Path
 
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
+from ragops.db.assets import AssetRepository
 from ragops.db.audit import AuditLog
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
@@ -145,10 +146,12 @@ class RagService:
         conversations: ConversationRepository,
         users: UserRepository,
         audit: AuditLog,
+        assets: AssetRepository,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
         rerank: Callable[[str, list[str], int], list[tuple[int, float]]] | None = None,
+        read_image_json: Callable | None = None,
     ):
         self.settings = settings
         self.embed_documents = embed_documents
@@ -163,6 +166,9 @@ class RagService:
         self.conversations = conversations
         self.users = users  # logins, roles and groups (M5.2)
         self.audit = audit  # the insert-only audit log (M5.4)
+        self.assets = assets  # page images, tables and figures of document versions (P6)
+        # Reads an image into JSON (P6: scanned pages, figures), or None: no vision model.
+        self.read_image_json = read_image_json
         self.file_store = file_store
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
@@ -482,6 +488,8 @@ class RagService:
                 file_store=self.file_store,
                 vector_index=self.vector_index,
                 embed_documents=self.embed_documents,
+                assets=self.assets,
+                read_image_json=self.read_image_json,
             )
         self._remove_superseded_versions(job.document_id)
         return outcome
@@ -967,6 +975,8 @@ def build_service(settings: Settings) -> RagService:
         conversations=ConversationRepository(engine),
         users=UserRepository(engine),
         audit=AuditLog(engine),
+        assets=AssetRepository(engine),
+        read_image_json=provider.read_image_json,
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),

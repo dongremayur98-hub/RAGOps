@@ -13,6 +13,7 @@ marked failed with the reason, then the error is raised again for the caller. A 
 is retried by uploading the same file again.
 """
 
+import logging
 import time
 from collections.abc import Callable
 from dataclasses import replace
@@ -20,7 +21,9 @@ from pathlib import Path
 
 from ragops.auth.access import AccessContext
 from ragops.config import Settings
+from ragops.db.assets import AssetDraft, AssetRepository
 from ragops.db.documents import DocumentRepository
+from ragops.ingestion.assets import label_ocr_chunks, transcribe_scanned_pages, transcribed_pages
 from ragops.ingestion.chunking import chunk_pages, chunker_id
 from ragops.ingestion.cleaning import clean_text
 from ragops.ingestion.pdf_parser import (
@@ -39,6 +42,8 @@ from ragops.ingestion.validation import MARKDOWN_SUFFIXES, validate_upload
 from ragops.models import Chunk, DocumentRecord, PageText, ParsedPdf
 from ragops.storage.chunk_index import ChunkIndex
 from ragops.storage.file_store import FileStore
+
+logger = logging.getLogger(__name__)
 
 
 class IngestionError(Exception):
@@ -89,14 +94,25 @@ def ingest_version(
     file_store: FileStore,
     vector_index: ChunkIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
+    assets: AssetRepository | None = None,
+    read_image_json: Callable | None = None,
 ) -> tuple[int, dict[str, float]]:
     record = registry.get_version(version_id)
     if record is None:
         raise IngestionError(f"no document version with id {version_id}")
     try:
-        return _run_stages(record, settings, registry, file_store, vector_index, embed_documents)
+        return _run_stages(
+            record,
+            settings,
+            registry,
+            file_store,
+            vector_index,
+            embed_documents,
+            assets,
+            read_image_json,
+        )
     except BaseException as error:  # BaseException, so Ctrl-C is recorded too
-        _record_failure(record.id, version_id, error, registry, vector_index)
+        _record_failure(record.id, version_id, error, registry, vector_index, assets, file_store)
         raise
 
 
@@ -109,6 +125,8 @@ def _run_stages(
     file_store: FileStore,
     vector_index: ChunkIndex,
     embed_documents: Callable[[list[Chunk]], list[list[float]]],
+    assets: AssetRepository | None,
+    read_image_json: Callable | None,
 ) -> tuple[int, dict[str, float]]:
     document_id = record.id
     version_id = record.version_id
@@ -120,9 +138,29 @@ def _run_stages(
     title, cleaned_pages, empty_pages = read_clean_pages(stored_path, record.filename, settings)
     stage_seconds["parsing"] = time.perf_counter() - started
 
+    drafts: list[AssetDraft] = []
+    if file_suffix(record.filename) == ".pdf" and settings.ocr_scanned_pages:
+        if read_image_json is None:
+            raise IngestionError("reading scanned pages needs a vision model")
+        started = time.perf_counter()
+        cleaned_pages, page_drafts, ocr_stats = transcribe_scanned_pages(
+            stored_path, cleaned_pages, settings, read_image_json
+        )
+        drafts.extend(page_drafts)
+        if ocr_stats["ocr_pages_skipped"]:
+            # The cap is per document, so one long scan cannot spend the day's vision calls.
+            logger.warning(
+                "scanned pages left unread by max_ocr_pages_per_document",
+                extra={"fields": {"document_id": document_id, **ocr_stats}},
+            )
+        empty_pages = sum(1 for page in cleaned_pages if not page.text)
+        stage_seconds["ocr"] = time.perf_counter() - started
+    if assets is not None:
+        _store_assets(record, drafts, assets, file_store)
+
     started = time.perf_counter()
     registry.update_status(version_id, "chunking")
-    chunks = make_chunks(document_id, version_id, record.filename, title, cleaned_pages, settings)
+    chunks = chunks_with_assets(record, title, cleaned_pages, drafts, settings)
     stage_seconds["chunking"] = time.perf_counter() - started
 
     started = time.perf_counter()
@@ -145,7 +183,8 @@ def _run_stages(
         version_id,
         title=title,
         chunk_count=len(chunks),
-        parser_version=parser_version(settings, record.filename),
+        parser_version=parser_version(settings, record.filename)
+        + extraction_suffix(settings, record.filename),
         chunker_id=settings_chunker_id(settings),
         embedding_model=settings.embedding_model,
         embedding_dim=settings.embedding_dimensions,
@@ -169,6 +208,29 @@ def parser_version(settings: Settings, filename: str) -> str:
     if suffix in MARKDOWN_SUFFIXES:
         return MARKDOWN_SECTIONS_PARSER_VERSION
     return MARKDOWN_PARSER_VERSION if settings.chunker == "markdown" else PARSER_VERSION
+
+
+# What ran besides the parser, recorded after its version: "+ocr" when scanned pages were
+# transcribed. The models are recorded on each asset (produced_by).
+def extraction_suffix(settings: Settings, filename: str) -> str:
+    if file_suffix(filename) != ".pdf":
+        return ""
+    return "+ocr" if settings.ocr_scanned_pages else ""
+
+
+# Stores a version's assets: images in its folder of the file store, rows in the database
+# (replacing those of an earlier attempt).
+def _store_assets(
+    record: DocumentRecord,
+    drafts: list[AssetDraft],
+    assets: AssetRepository,
+    file_store: FileStore,
+) -> None:
+    file_store.delete_asset_images(record.version_id)
+    for draft in drafts:
+        if draft.image_png is not None:
+            file_store.save_asset_image(record.version_id, draft.id, draft.image_png)
+    assets.replace_for_version(record.tenant_id, record.id, record.version_id, drafts)
 
 
 # The chunker id of the configured chunking setup, for example "sentence-512-64".
@@ -225,8 +287,21 @@ def make_chunks(
         version_id=version_id,
     )
     if not chunks:
-        raise IngestionError("no extractable text (a scanned PDF, or an empty file?)")
+        raise IngestionError(
+            "no extractable text (an empty file, or a scanned PDF while"
+            " RAGOPS_OCR_SCANNED_PAGES is off?)"
+        )
     return chunks
+
+
+# A version's chunks: its pages' text chunks, with those of transcribed scanned pages marked
+# "ocr" and pointing at their page image. assets are AssetDrafts during ingestion, or the
+# stored AssetRecords when a version is re-chunked (scripts/reindex.py).
+def chunks_with_assets(
+    record: DocumentRecord, title: str, pages: list[PageText], assets: list, settings: Settings
+) -> list[Chunk]:
+    chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
+    return label_ocr_chunks(chunks, transcribed_pages(assets))
 
 
 # Removes the version's chunks and marks it failed. Each step is best effort: if one fails
@@ -238,12 +313,21 @@ def _record_failure(
     error: BaseException,
     registry: DocumentRepository,
     vector_index: ChunkIndex,
+    assets: AssetRepository | None = None,
+    file_store: FileStore | None = None,
 ) -> None:
     message = error_summary(error)
     try:
         vector_index.delete_version(document_id, version_id)
     except Exception as cleanup_error:
         error.add_note(f"Removing the chunks also failed: {cleanup_error!r}")
+    if assets is not None:
+        try:
+            assets.delete_for_version(version_id)
+            if file_store is not None:
+                file_store.delete_asset_images(version_id)
+        except Exception as cleanup_error:
+            error.add_note(f"Removing the assets also failed: {cleanup_error!r}")
     try:
         registry.update_status(version_id, "failed", message)
     except Exception as cleanup_error:

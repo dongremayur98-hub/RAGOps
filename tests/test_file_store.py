@@ -63,3 +63,27 @@ def test_original_keeps_its_extension(tmp_path):
     for bad_suffix in ["/../x", ".DOCX", "docx", ""]:
         with pytest.raises(ValueError, match="not a valid file extension"):
             store.path_for(DOCUMENT_ID, bad_suffix)
+
+
+ASSET_ID = "9a8b7c6d-5e4f-4a3b-8c2d-1e0f9a8b7c6d"
+
+
+# An asset's image goes in its version's folder, so deleting the version removes it too.
+def test_asset_images_live_in_the_version_folder(tmp_path):
+    store = FileStore(tmp_path / "files")
+
+    saved_path = store.save_asset_image(DOCUMENT_ID, ASSET_ID, b"\x89PNG data")
+
+    assert saved_path == tmp_path / "files" / DOCUMENT_ID / "assets" / f"{ASSET_ID}.png"
+    assert saved_path.read_bytes() == b"\x89PNG data"
+    store.delete_asset_images(DOCUMENT_ID)
+    assert not saved_path.exists()
+    store.delete_asset_images(DOCUMENT_ID)  # safe to repeat
+
+
+@pytest.mark.parametrize("bad_asset_id", ["../original", "x.png", ASSET_ID.upper(), ""])
+def test_rejects_asset_ids_that_are_not_uuids(tmp_path, bad_asset_id):
+    store = FileStore(tmp_path / "files")
+
+    with pytest.raises(ValueError, match="not a valid asset id"):
+        store.asset_path(DOCUMENT_ID, bad_asset_id)

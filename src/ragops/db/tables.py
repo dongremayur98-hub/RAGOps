@@ -54,6 +54,8 @@ PRINCIPAL_TYPES = ("user", "group", "tenant")
 # "write" also allows reading; changing a document needs the editor role as well.
 PERMISSIONS = ("read", "write")
 JOB_KINDS = ("ingest", "purge")
+# What a document asset is (P6): a scanned page's image, a table, or a figure or chart.
+ASSET_KINDS = ("page_image", "table", "figure")
 # How an audited action ended: done, refused by an authorization check, or failed (M5.4).
 AUDIT_OUTCOMES = ("success", "denied", "failure")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
@@ -294,6 +296,7 @@ class MessageCitation(Base):
     filename: Mapped[str] = mapped_column(String(500))
     page_number: Mapped[int] = mapped_column(Integer)
     title: Mapped[str | None] = mapped_column(String(500))  # added by migration 0003
+    asset_id: Mapped[str | None] = mapped_column(String(36))  # added by migration 0007
 
     __table_args__ = (Index("citations_by_message", "message_id"),)
 
@@ -318,6 +321,9 @@ class ChunkRow(Base):
     page_number: Mapped[int] = mapped_column(Integer)
     chunk_index: Mapped[int] = mapped_column(Integer)
     text: Mapped[str] = mapped_column(Text)
+    # text, ocr, table or figure, and the asset it was made from (migration 0007).
+    kind: Mapped[str] = mapped_column(String(10), default="text", server_default="text")
+    asset_id: Mapped[str | None] = mapped_column(String(36))
     embedding: Mapped[list[float]] = mapped_column(VECTOR(CHUNK_VECTOR_DIMENSIONS))
     text_search: Mapped[str] = mapped_column(
         TSVECTOR, Computed("to_tsvector('english', text)", persisted=True)
@@ -362,4 +368,38 @@ class AuditEvent(Base):
     __table_args__ = (
         CheckConstraint(_one_of("outcome", AUDIT_OUTCOMES), name="audit_outcome_known"),
         Index("audit_by_tenant", "tenant_id", "created_at"),
+    )
+
+
+class DocumentAsset(Base):
+    """Something extracted from a document version besides its text (P6, migration 0007).
+
+    The three layers stay apart: the original file (file_store), these extracted
+    representations (versioned by produced_by), and the embeddings of the chunks made from
+    them. A version can be re-chunked and re-embedded from its assets without asking a model
+    again. Rows go with their version (ON DELETE CASCADE); images live in the version's
+    folder of the file store, which a purge removes.
+    """
+
+    __tablename__ = "document_assets"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    document_id: Mapped[str] = mapped_column(String(36))
+    document_version_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("document_versions.id", ondelete="CASCADE")
+    )
+    kind: Mapped[str] = mapped_column(String(20))
+    page_number: Mapped[int] = mapped_column(Integer)
+    bbox: Mapped[list | None] = mapped_column(JSON)  # [x0, y0, x1, y1] in PDF points
+    has_image: Mapped[bool] = mapped_column(default=False)
+    extracted_markdown: Mapped[str | None] = mapped_column(Text)
+    description: Mapped[str | None] = mapped_column(Text)
+    sha256: Mapped[str | None] = mapped_column(String(64))
+    produced_by: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        CheckConstraint(_one_of("kind", ASSET_KINDS), name="asset_kind_known"),
+        Index("assets_by_version", "document_version_id", "kind"),
     )

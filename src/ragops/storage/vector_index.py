@@ -70,6 +70,8 @@ class VectorIndex:
                         "title": chunk.title,
                         "page_number": chunk.page_number,
                         "chunk_index": chunk.chunk_index,
+                        "kind": chunk.kind,
+                        "asset_id": chunk.asset_id or "",  # Chroma metadata can't hold None
                     }
                 )
             self.collection.upsert(
@@ -129,6 +131,8 @@ class VectorIndex:
                     page_number=metadata["page_number"],
                     chunk_index=metadata["chunk_index"],
                     text=text,
+                    kind=metadata.get("kind", "text"),  # chunks from before P6 have none
+                    asset_id=metadata.get("asset_id") or None,
                 )
             )
         return chunks
@@ -189,6 +193,8 @@ class VectorIndex:
                     chunk_index=metadata["chunk_index"],
                     text=text,
                     similarity=1.0 - distance,  # cosine distance = 1 - cosine similarity
+                    kind=metadata.get("kind", "text"),
+                    asset_id=metadata.get("asset_id") or None,
                 )
             )
         return results

@@ -46,6 +46,31 @@ class FileStore:
         shutil.copyfile(source_path, destination)
         return destination
 
+    # Where an asset's image is or will be stored: <root>/<version id>/assets/<asset id>.png.
+    # Both ids must be canonical UUIDs, so the path stays inside the version's folder.
+    def asset_path(self, version_id: str, asset_id: str) -> Path:
+        folder = self.path_for(version_id).parent
+        try:
+            is_canonical_uuid = str(uuid.UUID(asset_id)) == asset_id
+        except ValueError:
+            is_canonical_uuid = False
+        if not is_canonical_uuid:
+            raise ValueError(f"{asset_id!r} is not a valid asset id")
+        return folder / "assets" / f"{asset_id}.png"
+
+    # Stores an asset's PNG image in its version's folder, which a delete removes with it.
+    def save_asset_image(self, version_id: str, asset_id: str, png: bytes) -> Path:
+        destination = self.asset_path(version_id, asset_id)
+        destination.parent.mkdir(parents=True, exist_ok=True)
+        destination.write_bytes(png)
+        return destination
+
+    # Removes a version's asset images (a retried or failed ingestion); safe to repeat.
+    def delete_asset_images(self, version_id: str) -> None:
+        folder = self.path_for(version_id).parent / "assets"
+        if folder.exists():
+            shutil.rmtree(folder)
+
     # Removes the document's folder. Doing nothing when it is already gone makes a repeated
     # (for example interrupted) delete safe.
     def delete(self, document_id: str) -> None:

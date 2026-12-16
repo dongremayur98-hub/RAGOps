@@ -80,3 +80,22 @@ def test_the_daily_quota_stops_the_run_cleanly(fake_service, fake_embedder, make
 
     assert "DailyQuotaExceededError" in totals["stopped_by"]
     assert experiment.vector_index.count() == 0
+
+
+# A scanned page is re-chunked from its stored transcription, without the vision model.
+def test_reindex_reuses_stored_transcriptions(fake_service, tmp_path):
+    from test_ocr_ingestion import SCANNED_TEXT, FakeVision, make_scanned_pdf, with_ocr
+
+    with_ocr(fake_service, FakeVision([SCANNED_TEXT]))
+    record = fake_service.ingest(
+        OPERATOR, make_scanned_pdf(tmp_path, [SCANNED_TEXT]), "scan.pdf"
+    ).record
+    [asset] = fake_service.assets.for_version(record.version_id)
+    experiment = experiment_service(fake_service, tmp_path)
+    experiment.read_image_json = None  # a call would fail
+
+    totals = load_script().reindex(experiment)
+
+    assert totals["chunks"] == 1
+    [chunk, *_] = experiment.retrieve(OPERATOR, SCANNED_TEXT)[0]
+    assert (chunk.text, chunk.kind, chunk.asset_id) == (SCANNED_TEXT, "ocr", asset.id)

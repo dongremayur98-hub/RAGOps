@@ -128,6 +128,7 @@ def answer_question(
                     filename=chunk.filename,
                     title=chunk.title,
                     page_number=chunk.page_number,
+                    asset_id=chunk.asset_id,
                 )
             )
 

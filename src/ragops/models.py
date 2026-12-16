@@ -38,6 +38,10 @@ class Chunk:
     page_number: int  # the page this text comes from; a chunk never spans two pages
     chunk_index: int  # 0-based position of this chunk within its page
     text: str
+    # What the text is (P6): "text" from the page itself, "ocr" read from a scanned page's
+    # image by a model (it can misread), "table" or "figure" made from an asset.
+    kind: str = "text"
+    asset_id: str | None = None  # the asset an ocr, table or figure chunk was made from
 
 
 # The document version a chunk belongs to: chunk ids are "{version id}:{page}:{n}". A first
@@ -58,6 +62,8 @@ class RetrievedChunk:
     chunk_index: int
     text: str
     similarity: float  # cosine similarity, 1 = same direction; shown to users as the score
+    kind: str = "text"  # text, ocr, table or figure (see Chunk)
+    asset_id: str | None = None
 
 
 @dataclass(frozen=True)
@@ -159,6 +165,26 @@ class UserRecord:
 
 
 @dataclass(frozen=True)
+class AssetRecord:
+    """Something extracted from a document version besides its text (P6): a scanned page's
+    image and transcription, a table, or a figure and its description."""
+
+    id: str
+    tenant_id: str
+    document_id: str
+    document_version_id: str
+    kind: str  # page_image, table or figure
+    page_number: int
+    bbox: list[float] | None  # [x0, y0, x1, y1] in PDF points; None for a whole page
+    has_image: bool  # an image of it is stored (file_store, assets/<id>.png)
+    extracted_markdown: str | None  # a transcription or a Markdown table
+    description: str | None  # a figure's description
+    sha256: str | None  # of the image, so a repeated image is described once
+    produced_by: str  # the parser or model (and version) that made it
+    created_at: str
+
+
+@dataclass(frozen=True)
 class AuditRecord:
     """One audit event (M5.4): ids, counts and flags only, never text."""
 
@@ -242,6 +268,7 @@ class Citation:
     filename: str
     title: str
     page_number: int
+    asset_id: str | None = None  # the table, figure or page image cited, if any (P6)
 
 
 @dataclass(frozen=True)

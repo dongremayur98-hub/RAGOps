@@ -1,6 +1,7 @@
 """Gemini, called directly through google-genai (ADR-0004). The only module that imports it.
 
-It embeds documents and questions, and generates structured (JSON) answers.
+It embeds documents and questions, generates structured (JSON) answers, and reads images
+(P6: scanned pages and figures) into structured JSON.
 
 Safeguards around every request:
 - the daily budget is checked first, and an exhausted budget stops the request (fail loudly);
@@ -31,6 +32,7 @@ EMBEDDING_CALL_KIND = "embedding"
 QUERY_EMBEDDING_CALL_KIND = "query_embedding"
 GENERATION_CALL_KIND = "generation"
 JUDGE_CALL_KIND = "judge"
+VISION_CALL_KIND = "vision"
 
 # Verified on 2026-12-15: 100 texts in one request give the same vectors as one at a time.
 MAX_TEXTS_PER_EMBED_REQUEST = 100
@@ -240,8 +242,27 @@ class GeminiProvider:
             cap_variable="RAGOPS_MAX_JUDGE_CALLS_PER_DAY",
         )
 
+    # Reads one PNG image (a scanned page, a figure) with the vision model and returns JSON
+    # matching schema. Its own daily call cap; the daily budget is shared.
+    def read_image_json(
+        self, prompt: str, schema: type[BaseModel], image_png: bytes, *, system_instruction: str
+    ) -> GenerationResult:
+        return self._generate_json(
+            prompt,
+            schema,
+            system_instruction,
+            model=self.settings.vision_model,
+            thinking_level=self.settings.vision_thinking_level,
+            max_output_tokens=self.settings.vision_max_output_tokens,
+            kind=VISION_CALL_KIND,
+            max_calls=self.settings.max_vision_calls_per_day,
+            cap_variable="RAGOPS_MAX_VISION_CALLS_PER_DAY",
+            image_png=image_png,
+        )
+
     # Checks the caps, sends one structured-output request, records its usage, and returns
     # the parsed reply. kind is the ledger label whose calls today count against max_calls.
+    # image_png, when given, is sent after the prompt.
     def _generate_json(
         self,
         prompt: str,
@@ -254,6 +275,7 @@ class GeminiProvider:
         kind: str,
         max_calls: int,
         cap_variable: str,
+        image_png: bytes | None = None,
     ) -> GenerationResult:
         self._check_budget()
         calls_today = self.ledger.calls_today(kind)
@@ -263,10 +285,13 @@ class GeminiProvider:
                 f" raise {cap_variable} or wait until tomorrow (UTC)"
             )
 
+        contents = prompt
+        if image_png is not None:
+            contents = [prompt, types.Part.from_bytes(data=image_png, mime_type="image/png")]
         try:
             response = self.client.models.generate_content(
                 model=model,
-                contents=prompt,
+                contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=system_instruction,
                     response_mime_type="application/json",
