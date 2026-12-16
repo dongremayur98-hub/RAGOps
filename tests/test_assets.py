@@ -75,3 +75,21 @@ def test_an_unknown_kind_is_refused(database_engine, version):
         repository.replace_for_version(
             version.tenant_id, version.id, version.version_id, [draft("chart", 1)]
         )
+
+
+# Tables added later (scripts/reindex.py) replace only the version's tables.
+def test_replacing_one_kind_keeps_the_others(database_engine, version):
+    repository = AssetRepository(database_engine)
+    page = draft("page_image", 1, text="Scanned text.")
+    old_table = draft("table", 1, text="| old |")
+    repository.replace_for_version(
+        version.tenant_id, version.id, version.version_id, [page, old_table]
+    )
+
+    new_table = draft("table", 2, text="| new |")
+    repository.replace_for_version(
+        version.tenant_id, version.id, version.version_id, [new_table], kinds=("table",)
+    )
+
+    stored = repository.for_version(version.version_id)
+    assert [asset.id for asset in stored] == [page.id, new_table.id]

@@ -12,7 +12,9 @@ index or with each other. The registry tracks the default index and is not chang
 not hold yet: that is what the run will cost (the free tier allows 1,000 texts a day). The
 real run is resumable: a document already in the collection is skipped, and a document
 stopped by a cap or the daily quota is embedded again from its cached batches. Scanned pages
-are re-chunked from the transcriptions stored with the version (P6), never read again.
+are re-chunked from the transcriptions stored with the version (P6), never read again. With
+extract_tables, a version's tables are found once and stored as its table assets (not on a
+dry run), then reused.
 Then evaluate it: uv run python scripts/run_eval.py --config <the same config>
 """
 
@@ -22,9 +24,10 @@ from pathlib import Path
 
 from ragops.auth.access import operator_access
 from ragops.config import Settings
+from ragops.db.assets import AssetDraft
 from ragops.db.tenancy import tenant_scope
 from ragops.evaluation.runner import load_config, resolve_settings
-from ragops.ingestion.assets import pages_with_stored_transcriptions
+from ragops.ingestion.assets import extract_table_assets, pages_with_stored_transcriptions
 from ragops.ingestion.pipeline import chunks_with_assets, file_suffix, read_clean_pages
 from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
 from ragops.service import RagService, build_service
@@ -59,6 +62,8 @@ def _reindex(service, operator, embedding_cache, dry_run) -> dict:
         # Scanned pages come back from their stored transcriptions: no vision model calls.
         stored_assets = service.assets.for_version(record.version_id)
         pages = pages_with_stored_transcriptions(pages, stored_assets)
+        if settings.extract_tables and not any(a.kind == "table" for a in stored_assets):
+            stored_assets = stored_assets + _add_tables(service, record, stored_path, dry_run)
         chunks = chunks_with_assets(record, title, pages, stored_assets, settings)
         totals["chunks"] += len(chunks)
         if embedding_cache is not None:
@@ -78,6 +83,22 @@ def _reindex(service, operator, embedding_cache, dry_run) -> dict:
         service.vector_index.upsert(chunks, vectors, tenant_id=record.tenant_id)
         print(f"indexed {record.filename}: {len(chunks)} chunks")
     return totals
+
+
+# Finds a version's tables and, unless dry_run, stores them as its table assets (once: later
+# runs and other experiments reuse them). Returns them.
+def _add_tables(service, record, stored_path, dry_run) -> list[AssetDraft]:
+    if file_suffix(record.filename) != ".pdf":
+        return []
+    tables = extract_table_assets(stored_path, service.settings)
+    if dry_run:
+        return tables
+    for table in tables:
+        service.file_store.save_asset_image(record.version_id, table.id, table.image_png)
+    service.assets.replace_for_version(
+        record.tenant_id, record.id, record.version_id, tables, kinds=("table",)
+    )
+    return tables
 
 
 def main() -> int:

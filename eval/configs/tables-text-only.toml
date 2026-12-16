@@ -1,0 +1,12 @@
+# Table subset, text chunks only: the baseline that tables.toml must beat (M6.2).
+# The 4 "table" items of golden_v1 (3 dev, 1 test): too few to tune on, so this decides only
+# whether RAGOPS_EXTRACT_TABLES goes on. Retrieval only: 4 query embeddings (cached after).
+name = "tables-text-only"
+description = "Table subset, text chunks only (the default collection)."
+dataset = "eval/datasets/golden_tables_v1.jsonl"
+split = "all"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10

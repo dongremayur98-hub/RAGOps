@@ -55,15 +55,22 @@ class AssetRepository:
     def __init__(self, engine: Engine):
         self.engine = engine
 
-    # Replaces a version's assets with these drafts (a retried ingestion starts clean).
+    # Replaces a version's assets with these drafts (a retried ingestion starts clean), or
+    # only those of the given kinds (tables added to a version later, by scripts/reindex.py).
     def replace_for_version(
-        self, tenant_id: str, document_id: str, version_id: str, drafts: list[AssetDraft]
+        self,
+        tenant_id: str,
+        document_id: str,
+        version_id: str,
+        drafts: list[AssetDraft],
+        kinds: tuple[str, ...] | None = None,
     ) -> None:
         now = utc_now()
         with Session(self.engine) as session, session.begin():
-            session.execute(
-                delete(DocumentAsset).where(DocumentAsset.document_version_id == version_id)
-            )
+            statement = delete(DocumentAsset).where(DocumentAsset.document_version_id == version_id)
+            if kinds is not None:
+                statement = statement.where(DocumentAsset.kind.in_(kinds))
+            session.execute(statement)
             for draft in drafts:
                 session.add(
                     DocumentAsset(

@@ -28,6 +28,17 @@ class ParsedPdf:
 
 
 @dataclass(frozen=True)
+class PageTable:
+    """A table found on a PDF page (P6): its cells as text, where it is, and its caption."""
+
+    page_number: int
+    bbox: list[float]  # [x0, y0, x1, y1] in PDF points, as the page is shown
+    header: list[str]  # column names; empty strings when the table has none
+    rows: list[list[str]]  # the body, one list of cell texts per row, header excluded
+    caption: str  # the text line just above the table (and its header), or ""
+
+
+@dataclass(frozen=True)
 class Chunk:
     """A piece of one page's text, small enough to embed, with its document's metadata."""
 
