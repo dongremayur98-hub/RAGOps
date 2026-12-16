@@ -1,6 +1,7 @@
-"""Creates a user from the command line, such as the first admin (M5.2):
+"""Creates a user from the command line, such as the first admin (M5.2), or a tenant (M5.5):
 
     uv run python -m ragops.auth create-user --email you@example.com --role admin
+    uv run python -m ragops.auth create-tenant --slug acme --name "Acme Inc."
 
 The password is asked for twice and never echoed or passed as an argument, so it stays out
 of the shell history. Only the database settings are read, so no Gemini key is needed.
@@ -37,6 +38,9 @@ def main(argv: list[str] | None = None) -> int:
     create.add_argument("--role", choices=ROLES, required=True)
     create.add_argument("--name", default="", help="display name (default: the email)")
     create.add_argument("--tenant", default="default", help="tenant slug (default: default)")
+    tenant = commands.add_parser("create-tenant", help="create an organization")
+    tenant.add_argument("--slug", required=True, help="what its users type at login")
+    tenant.add_argument("--name", default="", help="display name (default: the slug)")
     arguments = parser.parse_args(argv)
 
     settings = DatabaseSettings()
@@ -44,6 +48,14 @@ def main(argv: list[str] | None = None) -> int:
     engine = create_db_engine(resolve_database_url(settings.database_url, settings.data_dir))
     prepare_database(engine)
     users = UserRepository(engine)
+    if arguments.command == "create-tenant":
+        try:
+            tenant_id = users.create_tenant(arguments.slug, arguments.name)
+        except (ValueError, DuplicateNameError) as error:
+            print(f"Not created: {error}.")
+            return 1
+        print(f"Created tenant {arguments.slug}, id {tenant_id}.")
+        return 0
     tenant_id = users.tenant_id_for_slug(arguments.tenant)
     if tenant_id is None:
         print(f"No tenant with the slug {arguments.tenant!r}.")

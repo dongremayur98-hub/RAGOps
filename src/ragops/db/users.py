@@ -4,6 +4,7 @@ Emails are compared lowercase and are unique per tenant. Passwords are stored on
 hashes, and no method returns a hash. A user and a group can only be linked inside one tenant.
 """
 
+import re
 import uuid
 
 from sqlalchemy import Engine, delete, select
@@ -14,6 +15,8 @@ from ragops.auth.passwords import hash_password, verify_password
 from ragops.db.tables import ROLES, Group, Tenant, User, UserGroup, iso_utc, utc_now
 from ragops.db.tenancy import tenant_scope
 from ragops.models import GroupRecord, UserRecord
+
+_TENANT_SLUG = re.compile(r"[a-z0-9][a-z0-9-]{0,63}")
 
 
 class UserNotFoundError(LookupError):
@@ -52,6 +55,19 @@ class UserRepository:
     def tenant_id_for_slug(self, slug: str) -> str | None:
         with Session(self.engine) as session:
             return session.scalar(select(Tenant.id).where(Tenant.slug == slug))
+
+    # Creates a tenant (an organization) and returns its id. The slug is what users type at
+    # login: lowercase letters, digits and hyphens. A taken slug is a DuplicateNameError.
+    def create_tenant(self, slug: str, name: str) -> str:
+        if not _TENANT_SLUG.fullmatch(slug):
+            raise ValueError("a tenant slug is 1-64 lowercase letters, digits and hyphens")
+        tenant_id = str(uuid.uuid4())
+        try:
+            with Session(self.engine) as session, session.begin():
+                session.add(Tenant(id=tenant_id, slug=slug, name=name.strip() or slug))
+        except IntegrityError as error:
+            raise DuplicateNameError(f"the tenant slug {slug!r} is taken") from error
+        return tenant_id
 
     # Creates a user with a hashed password (None for a user who will sign in another way).
     def create_user(

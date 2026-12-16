@@ -30,3 +30,18 @@ def test_mismatched_passwords_create_nothing(tmp_path, monkeypatch, capsys):
 
     assert auth_cli.main(["create-user", "--email", "a@example.com", "--role", "admin"]) == 1
     assert "did not match" in capsys.readouterr().out
+
+
+def test_create_tenant(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("RAGOPS_DATA_DIR", str(tmp_path))
+    monkeypatch.delenv("RAGOPS_DATABASE_URL", raising=False)
+    monkeypatch.chdir(tmp_path)
+
+    assert auth_cli.main(["create-tenant", "--slug", "acme", "--name", "Acme Inc."]) == 0
+    assert auth_cli.main(["create-tenant", "--slug", "acme"]) == 1
+    assert auth_cli.main(["create-tenant", "--slug", "Not A Slug"]) == 1
+
+    users = UserRepository(create_db_engine(f"sqlite:///{tmp_path / 'ragops.sqlite3'}"))
+    assert users.tenant_id_for_slug("acme") is not None
+    output = capsys.readouterr().out
+    assert "taken" in output and "lowercase" in output

@@ -82,7 +82,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 | I3 | Document or question text in logs and traces | Logs carry ids, hashes, scores and timings; traces store a SHA-256 of the question, not its text. For debugging only, `trace_masked_questions` adds the question masked by `redact_pii` (emails, phones, card and SSN numbers, IPs); off by default | built (M5.4 masking) | `tests/security/test_leaks_logs_and_traces.py`; `test_redaction.py`; `test_audit_trail.py::test_masked_questions_reach_traces_only_when_switched_on` |
 | I4 | Details in error responses | One error shape; user-facing messages only for expected errors; a 500 says "something went wrong" plus the request id | built (M4.4) | `test_api.py::test_unexpected_errors_reveal_nothing`, canary error test |
 | I5 | A deleted document lives on | Soft delete hides it at once; the purge job removes chunks, files and rows, replaces every stored answer that cited it (and the citations' file names), and records an audit event | built (M4.3; hidden on read, M5.3; redacted at rest, M5.4) | Canary deletion test; `test_audit_trail.py::test_a_purge_removes_the_document_from_stored_answers` |
-| I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4, M5.3); red-team suite M5.5 | `test_streamlit_app.py` (literal markdown); red-team tests |
+| I6 | Prompt injection makes the model reveal data | Authorization happens before retrieval, so the model only ever sees text the caller may read. Sources are delimited and labelled untrusted; there are no tools or side effects; answers are rendered as plain text, so a markdown image can't exfiltrate data | built (M1.4, M5.3); red-team suite built (M5.5); live run pending | `test_streamlit_app.py` (literal markdown); `tests/security/test_red_team.py` (16 attacks against a fully compromised model); [red-team.md](red-team.md) |
 | I7 | Third parties see confidential text | Free tier means public documents only (banner in the UI); billing before private documents. Cohere reranking is off by default | built (policy) | Checklist before the first private document |
 | I8 | Secrets leak | `SecretStr` settings, `.env` ignored by git, never logged, not in evaluation snapshots | built (M0.3, M2.5) | `test_config.py`, `test_runner.py` |
 
@@ -109,7 +109,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 - **Large scopes.** The readable document ids go to the chunk store as one list; past a few thousand per user, pgvector should join the grants instead (ADR-0014).
 - **Deleted bytes.** SQLite, Chroma and PostgreSQL can keep deleted text in free pages or the write-ahead log until a VACUUM or checkpoint, and backups keep it until they expire. Purge removes everything the application can read.
 - **The embedding cache** keeps vectors of deleted texts (keyed by a hash of the text). Vectors are partly invertible; the cache is local to the server and holds no text.
-- **Prompt injection** can't be fully prevented by filters. Containment (authorization before retrieval, no tools, plain-text output) limits what it can do. The heuristic detector only logs.
+- **Prompt injection** can't be fully prevented by filters. Containment (authorization before retrieval, no tools, plain-text output) limits what it can do. The heuristic detector (`ragops/injection.py`, M5.5) only logs pattern names, and misses politely worded attacks.
 - **One replica.** Rate limits are kept in memory per process. Two or more API replicas need a shared store (blueprint: Redis only then).
 - **Audit gaps.** A failed login for an unknown organization is only logged, because an audit event belongs to a tenant. The bootstrap command `python -m ragops.auth create-user` runs on the server and is not audited. Audit events are kept forever; there is no retention job yet.
 - **No TLS locally.** Production (P8) terminates TLS in front of the API.
@@ -121,5 +121,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 - in logs and traces (M5.1)
 - in any response to a user of another tenant, department or user (M5.3): search results, answers, citations, sources, document lists, jobs and conversations
 - anywhere a user can read, once its document is deleted (M5.4)
+- anywhere an attacker can reach through prompt injection, even when the model obeys every instruction (M5.5, `test_red_team.py`; results in [red-team.md](red-team.md))
+- in any department persona's results for another department's questions (M5.5, RBAC golden items, `test_rbac.py`)
 
 Row-Level Security is tested with raw SQL against PostgreSQL in CI (marker `postgres`).
