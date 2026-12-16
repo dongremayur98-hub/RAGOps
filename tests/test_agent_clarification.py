@@ -280,7 +280,6 @@ def test_a_run_pauses_and_resumes_on_postgresql(make_postgres_engine):
     engine = make_postgres_engine()
     url = engine.url.render_as_string(hide_password=False)
     saver = postgres_checkpointer(url)
-    saver.setup()
     config = settings()
 
     def answer(question, context, generate_json):
@@ -291,10 +290,22 @@ def test_a_run_pauses_and_resumes_on_postgresql(make_postgres_engine):
         config, searches_with_canary(), llm, answer, checkpointer=saver, clarification=True
     )
 
-    paused = graph.invoke({"question": "Compare the two plans"}, thread("pg-1"))
-    state = graph.resume("the Senate and the House", thread("pg-1"))
-    saver.delete_thread("pg-1")
+    try:
+        saver.setup()
+        paused = graph.invoke({"question": "Compare the two plans"}, thread("pg-1"))
+        state = graph.resume("the Senate and the House", thread("pg-1"))
+        saver.delete_thread("pg-1")
+        gone = saver.get_tuple(thread("pg-1")) is None
+    finally:
+        # The saver's tables are not Alembic's; leave the shared test database as found, or
+        # the migration tests (which compare it with the models) see them.
+        saver.conn.close()
+        with engine.begin() as connection:
+            for table in ("checkpoint_writes", "checkpoint_blobs", "checkpoints"):
+                connection.exec_driver_sql(f"DROP TABLE IF EXISTS {table}")
+            connection.exec_driver_sql("DROP TABLE IF EXISTS checkpoint_migrations")
+        engine.dispose()
 
     assert INTERRUPT_KEY in paused
     assert state["answer"].answer_found
-    assert saver.get_tuple(thread("pg-1")) is None
+    assert gone
