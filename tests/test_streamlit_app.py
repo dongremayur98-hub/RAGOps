@@ -15,7 +15,7 @@ from streamlit.testing.v1 import AppTest
 
 from ragops.api.app import create_app
 from ragops.api_client import RagOpsClient
-from ragops.db.conversations import LOCAL_USER_ID
+from ragops.db.tables import DEFAULT_TENANT_ID
 from ragops.generation.answer import ModelAnswer, ModelSentence
 from ragops.worker import start_worker_thread
 
@@ -25,9 +25,11 @@ HOSTILE = "See ![x](http://evil.example/a.png) <b>now</b>"
 
 
 @pytest.fixture
-def app(fake_service):
+def app(fake_service, auth_headers):
     app_test = AppTest.from_file(APP_PATH, default_timeout=30)
-    client = RagOpsClient(http_client=TestClient(create_app(fake_service)))
+    client = RagOpsClient(
+        http_client=TestClient(create_app(fake_service), headers=auth_headers("admin"))
+    )
     app_test.session_state["client"] = client
     return app_test
 
@@ -172,9 +174,9 @@ def test_follow_ups_share_a_conversation(app, fake_service, make_pdf):
     app.chat_input[0].set_value(LEAVE_TEXT).run()
 
     assert not app.exception
-    conversations = fake_service.conversations.list_for_user(LOCAL_USER_ID)
-    assert len(conversations) == 2
-    assert len(fake_service.conversations.messages(first_id)) == 4
+    client = app.session_state["client"]
+    assert len(client.list_conversations()) == 2
+    assert len(client.get_conversation(first_id).messages) == 4
 
 
 # When the API is not running, the page says how to start it instead of crashing.
@@ -183,13 +185,62 @@ def test_an_unreachable_api_is_explained(app):
         raise httpx.ConnectError("connection refused", request=request)
 
     app.session_state["client"] = RagOpsClient(
-        http_client=httpx.Client(base_url="http://api", transport=httpx.MockTransport(refuse))
+        http_client=httpx.Client(
+            base_url="http://api",
+            transport=httpx.MockTransport(refuse),
+            headers={"Authorization": "Bearer some-token"},
+        )
     )
 
     app.run()
 
     assert not app.exception
     assert any("python -m ragops.api" in element.value for element in app.error)
+
+
+# Without a login the page shows only the login form; a wrong password is refused, the right
+# one opens the page, and "Log out" returns to the form.
+def test_the_page_asks_for_a_login_first(fake_service, make_user, make_pdf):
+    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    make_user("viewer", password="correct horse battery", email="vi@example.com")
+    app_test = AppTest.from_file(APP_PATH, default_timeout=30)
+    app_test.session_state["client"] = RagOpsClient(
+        http_client=TestClient(create_app(fake_service))
+    )
+    app_test.run()
+    assert not app_test.exception
+    assert not app_test.sidebar.text  # no document list before the login
+
+    app_test.text_input[0].set_value("vi@example.com")
+    app_test.text_input[1].set_value("wrong password!")
+    app_test.button[0].click().run()
+    assert [element.value for element in app_test.error] == ["Incorrect email or password."]
+
+    app_test.text_input[1].set_value("correct horse battery")
+    app_test.button[0].click().run()
+    assert not app_test.exception
+    assert any(line.startswith("leave.pdf · ready") for line in all_text(app_test))
+
+    app_test.sidebar.button(key="logout").click().run()
+    assert not app_test.sidebar.text
+    assert len(app_test.text_input) == 3
+
+
+# A refused token (here: the user was deactivated) sends the page back to the login form with
+# the API's message, instead of an error on every click.
+def test_a_refused_login_returns_to_the_form(app, fake_service):
+    app.run()
+    me = app.session_state["client"].me()
+    fake_service.users.update_user(DEFAULT_TENANT_ID, me.id, is_active=False)
+
+    app.run()
+
+    assert not app.exception
+    assert not app.error
+    assert [element.value for element in app.info] == [
+        "Your login is not valid or has expired; log in again."
+    ]
+    assert len(app.text_input) == 3
 
 
 # The page spends the owner's Gemini quota and accepts uploads, so it must not be reachable

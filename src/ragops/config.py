@@ -152,6 +152,11 @@ class Settings(BaseSettings):
     # Where the web page (app/streamlit_app.py) finds the API ("python -m ragops.api").
     api_url: str = "http://127.0.0.1:8000"
 
+    # Logins (M5.2). The API signs access tokens with jwt_secret (HS256); it refuses to start
+    # without one. Anyone with the secret can sign in as anybody, so keep it out of git.
+    jwt_secret: SecretStr | None = Field(default=None, min_length=32)
+    access_token_minutes: int = Field(default=30, ge=1, le=24 * 60)
+
     # Checks rules that involve two fields at once, which single-field limits cannot express.
     @model_validator(mode="after")
     def check_chunk_overlap_is_smaller_than_chunk_size(self):

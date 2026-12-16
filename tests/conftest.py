@@ -9,6 +9,9 @@ import docx  # tests build their own Word files; the app reads them only in sect
 import pymupdf  # tests build their own PDFs; the app reads PDFs only in pdf_parser.py
 import pytest
 
+# Signs test logins; never used outside tests.
+TEST_JWT_SECRET = "test-only-secret-0123456789abcdef0123456789"
+
 
 # Gives tests a function that writes a small PDF with known text on known pages, so parsing
 # can be checked without any real document or network access.
@@ -160,6 +163,7 @@ def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
     from ragops.db.conversations import ConversationRepository
     from ragops.db.documents import DocumentRepository
     from ragops.db.jobs import JobQueue
+    from ragops.db.users import UserRepository
     from ragops.logging_setup import TraceWriter
     from ragops.models import Chunk
     from ragops.service import RagService
@@ -171,7 +175,9 @@ def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
         return fake_embedder.embed_documents([Chunk("q", "q", "q", "q", 1, 0, question)])[0]
 
     return RagService(
-        settings=Settings(_env_file=None, gemini_api_key="fake-key", data_dir=tmp_path),
+        settings=Settings(
+            _env_file=None, gemini_api_key="fake-key", data_dir=tmp_path, jwt_secret=TEST_JWT_SECRET
+        ),
         embed_documents=fake_embedder.embed_documents,
         embed_query=embed_query,
         generate_json=fake_llm.generate_json,
@@ -179,6 +185,7 @@ def fake_service(tmp_path, fake_embedder, fake_llm, sqlite_engine):
         registry=DocumentRepository(sqlite_engine),
         jobs=JobQueue(sqlite_engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(sqlite_engine),
+        users=UserRepository(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
@@ -241,3 +248,33 @@ def database_engine(request):
     engine = fresh_postgres_engine()
     yield engine
     engine.dispose()
+
+
+# Makes a user of the default tenant with this role. Without a password no Argon2 hash is
+# computed, which keeps tests fast; such a user can still be given a token.
+@pytest.fixture
+def make_user(fake_service):
+    import uuid
+
+    from ragops.db.tables import DEFAULT_TENANT_ID
+
+    def make(role="admin", password=None, email=None):
+        email = email or f"{role}-{uuid.uuid4().hex[:8]}@example.com"
+        return fake_service.users.create_user(
+            DEFAULT_TENANT_ID, email, role.title(), role, password
+        )
+
+    return make
+
+
+# Headers that log a request in as a new user with this role (a token signed for tests).
+@pytest.fixture
+def auth_headers(make_user):
+    from ragops.auth.tokens import create_access_token
+
+    def headers(role="admin", user=None):
+        user = user or make_user(role)
+        token = create_access_token(user.id, user.tenant_id, TEST_JWT_SECRET, 30)
+        return {"Authorization": f"Bearer {token}"}
+
+    return headers

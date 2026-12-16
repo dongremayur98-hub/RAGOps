@@ -12,8 +12,10 @@ LEAVE_TEXT = "Employees accrue annual leave every month."
 
 
 @pytest.fixture
-def client(fake_service):
-    return RagOpsClient(http_client=TestClient(create_app(fake_service)))
+def client(fake_service, auth_headers):
+    return RagOpsClient(
+        http_client=TestClient(create_app(fake_service), headers=auth_headers("admin"))
+    )
 
 
 # Upload, job, list, chat and delete all come back as the API's schema models.
@@ -84,3 +86,24 @@ def test_client_settings_need_no_key(monkeypatch):
     monkeypatch.setenv("RAGOPS_API_URL", "http://127.0.0.1:9000")
 
     assert ClientSettings(_env_file=None).api_url == "http://127.0.0.1:9000"
+
+
+# login() keeps the token on the client; logout() forgets it. A wrong password raises the
+# API's 401 with its message.
+def test_login_and_logout(fake_service, make_user):
+    make_user("editor", password="correct horse battery", email="ed@example.com")
+    client = RagOpsClient(http_client=TestClient(create_app(fake_service)))
+    assert client.is_logged_in is False
+
+    with pytest.raises(ApiError) as refused:
+        client.login("ed@example.com", "wrong password!")
+    assert refused.value.status == 401
+    token = client.login("ed@example.com", "correct horse battery")
+
+    assert token.expires_in == 30 * 60
+    assert client.is_logged_in is True
+    assert client.me().role == "editor"
+    client.logout()
+    with pytest.raises(ApiError) as anonymous:
+        client.list_documents()
+    assert anonymous.value.code == "unauthorized"

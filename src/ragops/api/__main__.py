@@ -2,8 +2,9 @@
 
     uv run python -m ragops.api
 
-There is no login until Phase 5, and the API spends the owner's Gemini quota and accepts
-uploads, so it listens on localhost only (like the Streamlit page). The interactive API
+Every route but the probes needs a login (M5.2), but the API spends the owner's Gemini quota
+and serves plain HTTP, so it listens on localhost only (like the Streamlit page) until P8
+puts it behind TLS. The interactive API
 documentation is at http://127.0.0.1:8000/docs.
 """
 
@@ -12,7 +13,7 @@ import uvicorn
 from ragops.api.app import app_from_environment
 from ragops.logging_setup import configure_logging
 
-# Local only until Phase 5 adds authentication; a test checks this stays so.
+# Local only until P8 serves it behind TLS; a test checks this stays so.
 API_HOST = "127.0.0.1"
 API_PORT = 8000
 

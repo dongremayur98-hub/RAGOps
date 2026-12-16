@@ -24,6 +24,7 @@ from ragops.db.documents import DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
 from ragops.db.jobs import JobQueue
 from ragops.db.tables import utc_now
+from ragops.db.users import UserRepository
 from ragops.generation.answer import answer_question
 from ragops.ingestion.pipeline import (
     error_summary,
@@ -94,6 +95,7 @@ class RagService:
         registry: DocumentRepository,
         jobs: JobQueue,
         conversations: ConversationRepository,
+        users: UserRepository,
         file_store: FileStore,
         usage_ledger: UsageLedger,
         traces: TraceWriter,
@@ -110,6 +112,7 @@ class RagService:
         self.registry = registry
         self.jobs = jobs
         self.conversations = conversations
+        self.users = users  # logins, roles and groups (M5.2)
         self.file_store = file_store
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
@@ -612,6 +615,7 @@ def build_service(settings: Settings) -> RagService:
         registry=DocumentRepository(engine),
         jobs=JobQueue(engine, settings.job_lease_seconds, settings.job_retry_seconds),
         conversations=ConversationRepository(engine),
+        users=UserRepository(engine),
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
         traces=TraceWriter(data_dir / "traces"),

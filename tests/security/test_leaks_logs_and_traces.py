@@ -9,8 +9,9 @@ from ragops.generation.answer import ModelAnswer, ModelSentence
 
 
 @pytest.fixture
-def api(fake_service):
-    return TestClient(create_app(fake_service), raise_server_exceptions=False)
+def api(fake_service, auth_headers):
+    app = create_app(fake_service)
+    return TestClient(app, raise_server_exceptions=False, headers=auth_headers("admin"))
 
 
 # Uploads a one-page PDF over the API and runs its ingestion job; returns the document id.

@@ -123,6 +123,30 @@ class JobRecord:
 
 
 @dataclass(frozen=True)
+class UserRecord:
+    """A user as the API shows it: never the password hash."""
+
+    id: str
+    tenant_id: str
+    email: str
+    display_name: str
+    role: str  # viewer, editor or admin
+    is_active: bool
+    group_ids: list[str]
+    created_at: str  # ISO 8601 time in UTC
+
+
+@dataclass(frozen=True)
+class GroupRecord:
+    """A department, with the ids of its members."""
+
+    id: str
+    tenant_id: str
+    name: str
+    member_ids: list[str]
+
+
+@dataclass(frozen=True)
 class ConversationRecord:
     """One chat: its title (the first question, shortened) and when it last changed."""
 

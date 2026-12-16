@@ -44,6 +44,9 @@ VERSION_STATUSES = (
 # The vector column's size. HNSW indexes vectors of up to 2,000 dimensions; a different
 # embedding size needs a new migration (and a new collection name, which encodes it).
 CHUNK_VECTOR_DIMENSIONS = 768
+# Roles, weakest first: a viewer reads and asks, an editor also uploads and changes the
+# documents it may write, an admin also manages users, groups and sharing (M5.2).
+ROLES = ("viewer", "editor", "admin")
 JOB_KINDS = ("ingest", "purge")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
@@ -77,6 +80,57 @@ class Tenant(Base):
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(200))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+
+class User(Base):
+    """Someone who can log in (M5.2). The role is read from here on every request, never from
+    the token, so a role change or a deactivation takes effect at once."""
+
+    __tablename__ = "users"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    email: Mapped[str] = mapped_column(String(320))  # stored lowercase
+    display_name: Mapped[str] = mapped_column(String(200))
+    role: Mapped[str] = mapped_column(String(20))
+    # An Argon2 hash for development logins; NULL for users who sign in through OIDC later.
+    password_hash: Mapped[str | None] = mapped_column(String(255))
+    external_subject: Mapped[str | None] = mapped_column(String(255))  # OIDC "sub", later
+    is_active: Mapped[bool] = mapped_column(default=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "email", name="users_one_email_per_tenant"),
+        CheckConstraint(_one_of("role", ROLES), name="users_role_known"),
+    )
+
+
+class Group(Base):
+    """A department, such as HR or Legal. Documents are shared with groups (M5.3)."""
+
+    __tablename__ = "groups"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    name: Mapped[str] = mapped_column(String(100))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (UniqueConstraint("tenant_id", "name", name="groups_one_name_per_tenant"),)
+
+
+class UserGroup(Base):
+    """Membership: this user belongs to this group. Both are in the same tenant."""
+
+    __tablename__ = "user_groups"
+
+    user_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("users.id", ondelete="CASCADE"), primary_key=True
+    )
+    group_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("groups.id", ondelete="CASCADE"), primary_key=True
+    )
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
 
 
 class Document(Base):

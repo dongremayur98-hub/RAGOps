@@ -8,6 +8,7 @@ from ragops.config import Settings
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.jobs import JobQueue
+from ragops.db.users import UserRepository
 from ragops.logging_setup import TraceWriter
 from ragops.models import Chunk
 from ragops.service import RagService
@@ -37,6 +38,7 @@ def pg_service(tmp_path, fake_embedder, fake_llm, make_postgres_engine):
         registry=DocumentRepository(engine),
         jobs=JobQueue(engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(engine),
+        users=UserRepository(engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),
