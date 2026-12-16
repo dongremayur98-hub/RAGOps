@@ -20,6 +20,7 @@ from ragops.api.schemas import (
     ConversationDetailOut,
     ConversationOut,
     DocumentOut,
+    FeedbackOut,
     JobOut,
     TokenOut,
     UploadOut,
@@ -145,6 +146,11 @@ class RagOpsClient:
         if document_ids is not None:
             body["document_ids"] = document_ids
         return ChatOut.model_validate(self._request("POST", "/chat", json=body))
+
+    # Thumbs up or down ("up" or "down") on one of this user's answers, by its trace id.
+    def rate_answer(self, trace_id: str, rating: str) -> FeedbackOut:
+        body = {"trace_id": trace_id, "rating": rating}
+        return FeedbackOut.model_validate(self._request("POST", "/feedback", json=body))
 
     def list_conversations(self) -> list[ConversationOut]:
         items = self._request("GET", "/conversations")

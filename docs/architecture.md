@@ -118,6 +118,7 @@ Every stage is safe to retry: chunk ids are deterministic and writes are upserts
 - Assets: `GET /assets/{id}/image` (the PNG, `nosniff`; 404 alike for a missing asset and one whose document the caller may not read).
 - Jobs and chat: `GET /jobs/{id}`, `POST /chat` (`question`, optional `conversation_id` and `document_ids`).
 - Conversations: `GET /conversations`, `GET /conversations/{id}`.
+- Feedback (M8.2, [ADR-0022](adr/0022-answer-feedback.md)): `POST /feedback {trace_id, rating: up|down}` rates the caller's own answer (table `answer_feedback`, one row per answer, no comments); another user's answer or an unknown trace id is a 404. With Langfuse on, it is also sent as the score `user_feedback`.
 - Probes: `GET /health` (liveness) and `GET /ready` (the database answers and its schema is current).
 - Uploads are copied to a temporary file in 1 MB pieces and refused past `max_upload_mb` (413).
 - Every response carries `X-Request-ID`. A client's id is reused only if it looks like one.

@@ -157,8 +157,11 @@ class RagService:
         traces: TraceWriter,
         rerank: Callable[[str, list[str], int], list[tuple[int, float]]] | None = None,
         read_image_json: Callable | None = None,
+        score_trace: Callable[[str, str, float], None] | None = None,
     ):
         self.settings = settings
+        # Sends a score (trace id, name, value) to Langfuse, or None: nothing is sent (M8.2).
+        self.score_trace = score_trace
         self.embed_documents = embed_documents
         self.embed_query = embed_query
         self.generate_json = generate_json
@@ -378,6 +381,23 @@ class RagService:
     @_as_caller
     def list_conversations(self, access: AccessContext) -> list[ConversationRecord]:
         return self.conversations.list_for_user(access)
+
+    # Records the caller's thumbs up or down on one of their own answers (rating is "up" or
+    # "down"; rating again replaces it) and, when Langfuse is on, sends it as the score
+    # "user_feedback" (1 or 0) on that answer's trace. A Langfuse failure is logged and
+    # never loses the stored rating. An answer that is not the caller's raises AnswerNotFoundError.
+    @_as_caller
+    def rate_answer(self, access: AccessContext, trace_id: str, rating: str) -> None:
+        value = {"up": 1, "down": -1}[rating]
+        self.conversations.rate_answer(access, trace_id, value, utc_now())
+        if self.score_trace is None:
+            return
+        try:
+            self.score_trace(trace_id, "user_feedback", 1.0 if value == 1 else 0.0)
+        except Exception as error:
+            logger.warning(
+                "feedback score failed", extra={"fields": {"error": type(error).__name__}}
+            )
 
     # One of the caller's conversations with its messages. An answer that cites a document
     # the caller can no longer read (deleted, or no longer shared) is hidden, with its
@@ -1036,12 +1056,6 @@ def _trace_record(
     return record
 
 
-# The places a trace record goes after the local file: Langfuse Cloud when its keys are set.
-def _trace_exporters(settings: Settings) -> list:
-    exporter = build_exporter(settings)
-    return [] if exporter is None else [exporter]
-
-
 # Creates the real parts, each with its own file or folder under settings.data_dir.
 def build_service(settings: Settings) -> RagService:
     data_dir = settings.data_dir
@@ -1071,9 +1085,12 @@ def build_service(settings: Settings) -> RagService:
             settings.rerank_model,
             settings.rerank_timeout_seconds,
         ).rerank
+    # One exporter (one Langfuse client) both sends traces and scores user feedback.
+    exporter = build_exporter(settings)
     return RagService(
         settings=settings,
         rerank=rerank,
+        score_trace=None if exporter is None else exporter.score,
         embed_documents=provider.embed_documents,
         embed_query=provider.embed_query,
         generate_json=provider.generate_json,
@@ -1087,5 +1104,5 @@ def build_service(settings: Settings) -> RagService:
         read_image_json=provider.read_image_json,
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
-        traces=TraceWriter(data_dir / "traces", exporters=_trace_exporters(settings)),
+        traces=TraceWriter(data_dir / "traces", exporters=[] if exporter is None else [exporter]),
     )

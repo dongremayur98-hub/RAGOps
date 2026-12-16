@@ -25,6 +25,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0019](0019-agent-for-complex-questions.md) | A LangGraph agent for comparison and multi-hop questions, behind a keyword router; off by default | Accepted |
 | [0020](0020-docker-image.md) | One Docker image built and smoke-tested in CI; the API listens on 0.0.0.0 inside it, published on localhost only | Accepted |
 | [0021](0021-langfuse-export-allowlist.md) | Langfuse export: a reviewed allowlist of trace fields, off unless both keys are set | Accepted |
+| [0022](0022-answer-feedback.md) | Answer feedback: a thumbs rating keyed by trace id, no comments, scored in Langfuse | Accepted |
 
 ## Template
 

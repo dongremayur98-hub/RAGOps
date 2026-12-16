@@ -14,6 +14,7 @@ from sqlalchemy.orm import Session
 
 from ragops.auth.access import AccessContext
 from ragops.db.tables import (
+    AnswerFeedback,
     Conversation,
     Message,
     MessageCitation,
@@ -31,6 +32,10 @@ REMOVED_FILENAME = "[deleted]"
 
 class ConversationNotFoundError(LookupError):
     """No conversation with this id belongs to this user."""
+
+
+class AnswerNotFoundError(LookupError):
+    """No answer with this trace id belongs to this user (also for somebody else's answer)."""
 
 
 def _conversation_record(conversation: Conversation) -> ConversationRecord:
@@ -162,6 +167,42 @@ class ConversationRepository:
                     )
                 )
             return records
+
+    # Stores this caller's thumbs up (1) or down (-1) on the answer with this trace id, replacing
+    # an earlier rating of the same answer. Only an answer in the caller's own conversation
+    # counts; anything else raises AnswerNotFoundError, the same for "not yours" and "no such".
+    def rate_answer(self, access: AccessContext, trace_id: str, rating: int, now: datetime) -> None:
+        with Session(self.engine) as session, session.begin():
+            message_id = session.scalar(
+                select(Message.id)
+                .join(Conversation, Conversation.id == Message.conversation_id)
+                .where(
+                    Message.trace_id == trace_id,
+                    Message.role == "assistant",
+                    Conversation.user_id == access.user_id,
+                    Conversation.tenant_id == access.tenant_id,
+                )
+            )
+            if message_id is None:
+                raise AnswerNotFoundError("No answer with that trace id.")
+            feedback = session.scalar(
+                select(AnswerFeedback).where(AnswerFeedback.message_id == message_id)
+            )
+            if feedback is None:
+                session.add(
+                    AnswerFeedback(
+                        id=str(uuid.uuid4()),
+                        tenant_id=access.tenant_id,
+                        message_id=message_id,
+                        user_id=access.user_id,
+                        rating=rating,
+                        created_at=now,
+                        updated_at=now,
+                    )
+                )
+            else:
+                feedback.rating = rating
+                feedback.updated_at = now
 
     # Stores a question and its answer (with citations) in one transaction and marks the
     # conversation active. asked_at and answered_at keep the two in order.
