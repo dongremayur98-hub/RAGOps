@@ -51,3 +51,41 @@ def test_records_survive_reopening(tmp_path):
     reopened, _ = make_ledger(database_path, start_time)
 
     assert reopened.spent_today_usd() == pytest.approx(0.10)
+
+
+# M8.3: spend is kept per tenant, so one tenant's usage cannot use up another's budget.
+def test_spent_today_can_be_asked_for_one_tenant(tmp_path):
+    ledger, _ = make_ledger(tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    ledger.record("generation", "m", 10, 5, 0.30, tenant_id="tenant-a")
+    ledger.record("generation", "m", 10, 5, 0.20, tenant_id="tenant-b")
+    ledger.record("embedding", "m", 10, 0, 0.10)  # no tenant: an old row or a script
+
+    assert ledger.spent_today_usd() == pytest.approx(0.60)  # the global budget counts all
+    assert ledger.spent_today_usd("tenant-a") == pytest.approx(0.30)
+    assert ledger.spent_today_usd("tenant-b") == pytest.approx(0.20)
+
+
+# A ledger file written before M8.3 has no tenant column; opening it adds the column.
+def test_an_old_ledger_file_gains_the_tenant_column(tmp_path):
+    import sqlite3
+
+    path = tmp_path / "usage.sqlite3"
+    connection = sqlite3.connect(path)
+    connection.execute(
+        "CREATE TABLE api_calls (id INTEGER PRIMARY KEY, called_at TEXT NOT NULL,"
+        " day TEXT NOT NULL, kind TEXT NOT NULL, model TEXT NOT NULL,"
+        " input_tokens INTEGER NOT NULL, output_tokens INTEGER NOT NULL, cost_usd REAL NOT NULL)"
+    )
+    connection.execute(
+        "INSERT INTO api_calls (called_at, day, kind, model, input_tokens, output_tokens, cost_usd)"
+        " VALUES ('2026-12-15T08:00:00+00:00', '2026-12-15', 'embedding', 'm', 1, 0, 0.40)"
+    )
+    connection.commit()
+    connection.close()
+
+    ledger, _ = make_ledger(path, datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+    ledger.record("generation", "m", 1, 1, 0.10, tenant_id="tenant-a")
+
+    assert ledger.spent_today_usd() == pytest.approx(0.50)  # the old row still counts
+    assert ledger.spent_today_usd("tenant-a") == pytest.approx(0.10)

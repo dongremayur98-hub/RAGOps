@@ -26,6 +26,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0020](0020-docker-image.md) | One Docker image built and smoke-tested in CI; the API listens on 0.0.0.0 inside it, published on localhost only | Accepted |
 | [0021](0021-langfuse-export-allowlist.md) | Langfuse export: a reviewed allowlist of trace fields, off unless both keys are set | Accepted |
 | [0022](0022-answer-feedback.md) | Answer feedback: a thumbs rating keyed by trace id, no comments, scored in Langfuse | Accepted |
+| [0023](0023-answer-cache-and-tenant-budget.md) | An exact-match answer cache (off by default) and a per-tenant daily budget | Accepted |
 
 ## Template
 

@@ -32,6 +32,7 @@ from pathlib import Path
 
 from ragops.agents.graph import build_agent_graph
 from ragops.agents.router import is_complex
+from ragops.answer_cache import AnswerCache, answer_cache_key, config_fingerprint
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError, AssetRepository
@@ -158,8 +159,13 @@ class RagService:
         rerank: Callable[[str, list[str], int], list[tuple[int, float]]] | None = None,
         read_image_json: Callable | None = None,
         score_trace: Callable[[str, str, float], None] | None = None,
+        answer_cache: AnswerCache | None = None,
     ):
         self.settings = settings
+        # Answers to first-turn questions asked before (M8.3); off when its size is 0.
+        self.answer_cache = answer_cache or AnswerCache(
+            settings.answer_cache_entries, settings.answer_cache_ttl_seconds
+        )
         # Sends a score (trace id, name, value) to Langfuse, or None: nothing is sent (M8.2).
         self.score_trace = score_trace
         self.embed_documents = embed_documents
@@ -636,9 +642,27 @@ class RagService:
             asked = question
             if history:
                 question = self._standalone(question, history, stage_seconds)
-            scope = self._search_scope(access, document_ids)
+            versions = self.registry.readable_versions(access, document_ids)
+            scope = SearchScope(tenant_id=access.tenant_id, document_ids=frozenset(versions))
             route = "single_pass"
-            if self.settings.agent_mode == "always" or (
+            # An exact repeat of a first-turn question over the same readable documents is
+            # answered from memory. A follow-up depends on its conversation, so it never is.
+            cache_key = None
+            cached = None
+            if self.answer_cache.enabled and not history:
+                cache_key = answer_cache_key(
+                    access.tenant_id, versions, question, config_fingerprint(self.settings)
+                )
+                started = time.perf_counter()
+                cached = self.answer_cache.get(cache_key)
+                stage_seconds["cache_lookup"] = time.perf_counter() - started
+            if cached is not None:
+                route = "cache"
+                cached_answer, retrieved = cached
+                # Nothing was spent this time, so the answer carries no tokens or cost.
+                answer = replace(cached_answer, input_tokens=0, output_tokens=0, cost_usd=0.0)
+                context = retrieved
+            elif self.settings.agent_mode == "always" or (
                 self.settings.agent_mode == "auto" and is_complex(question)
             ):
                 route = "agent"
@@ -662,6 +686,8 @@ class RagService:
                     question, context, self.settings, self.generate_json, self._load_image()
                 )
                 stage_seconds["answer"] = time.perf_counter() - started
+            if cache_key is not None and cached is None and answer.answer_found:
+                self.answer_cache.put(cache_key, (answer, retrieved))
             injection = _injection_report(asked, context)
 
             answer = _with_trace_id(answer, trace_id)
@@ -1036,7 +1062,7 @@ def _trace_record(
         "query_transform": settings.query_transform,
         "query_prompt_version": QUERY_TRANSFORM_PROMPT_VERSION,
         "context_expansion": settings.context_expansion,
-        "route": route,  # single_pass or agent (P7)
+        "route": route,  # single_pass, agent (P7) or cache (M8.3)
         "retrieved": retrieved_entries,
         "answer_found": answer.answer_found,
         "abstain_reason": answer.abstain_reason,

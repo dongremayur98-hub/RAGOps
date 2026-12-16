@@ -41,6 +41,10 @@ class UsageLedger:
         self.database_path.parent.mkdir(parents=True, exist_ok=True)
         with closing(self._connect()) as connection, connection:
             connection.executescript(_CREATE_TABLE_SQL)
+            # A file written before M8.3 has no tenant column; its old rows count for nobody.
+            columns = [row[1] for row in connection.execute("PRAGMA table_info(api_calls)")]
+            if "tenant_id" not in columns:
+                connection.execute("ALTER TABLE api_calls ADD COLUMN tenant_id TEXT")
 
     # Opens a short-lived connection for one operation, so no connection is shared between
     # threads (Streamlit runs each user session in its own thread).
@@ -53,14 +57,20 @@ class UsageLedger:
 
     # Adds one API call. kind says what the call was for: "embedding", "generation", ...
     def record(
-        self, kind: str, model: str, input_tokens: int, output_tokens: int, cost_usd: float
+        self,
+        kind: str,
+        model: str,
+        input_tokens: int,
+        output_tokens: int,
+        cost_usd: float,
+        tenant_id: str | None = None,
     ) -> None:
         called_at = self.now().astimezone(UTC)
         with closing(self._connect()) as connection, connection:
             connection.execute(
                 "INSERT INTO api_calls"
-                " (called_at, day, kind, model, input_tokens, output_tokens, cost_usd)"
-                " VALUES (?, ?, ?, ?, ?, ?, ?)",
+                " (called_at, day, kind, model, input_tokens, output_tokens, cost_usd, tenant_id)"
+                " VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 [
                     called_at.isoformat(),
                     called_at.date().isoformat(),
@@ -69,15 +79,20 @@ class UsageLedger:
                     input_tokens,
                     output_tokens,
                     cost_usd,
+                    tenant_id,
                 ],
             )
 
-    # The estimated cost of every call made today (UTC), in US dollars.
-    def spent_today_usd(self) -> float:
+    # The estimated cost of every call made today (UTC), in US dollars; of one tenant's calls
+    # only, when tenant_id is given.
+    def spent_today_usd(self, tenant_id: str | None = None) -> float:
+        sql = "SELECT COALESCE(SUM(cost_usd), 0) FROM api_calls WHERE day = ?"
+        arguments = [self._today()]
+        if tenant_id is not None:
+            sql += " AND tenant_id = ?"
+            arguments.append(tenant_id)
         with closing(self._connect()) as connection:
-            row = connection.execute(
-                "SELECT COALESCE(SUM(cost_usd), 0) FROM api_calls WHERE day = ?", [self._today()]
-            ).fetchone()
+            row = connection.execute(sql, arguments).fetchone()
         return float(row[0])
 
     # How many calls of one kind were made today (UTC).

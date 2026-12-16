@@ -229,6 +229,24 @@ def test_spent_budget_stops_before_any_request(tmp_path):
     assert client.models.requests == []
 
 
+# M8.3: a tenant that has used its own daily budget is stopped, and another tenant is not.
+def test_a_tenant_budget_stops_that_tenant_only(tmp_path):
+    from ragops.db.tenancy import tenant_scope
+    from ragops.providers.gemini import TenantBudgetExceededError
+
+    settings = make_settings(tenant_daily_budget_usd=0.10)
+    provider, client, ledger, _ = make_provider(tmp_path, settings=settings)
+    ledger.record(EMBEDDING_CALL_KIND, "gemini-embedding-2", 0, 0, 0.10, tenant_id="tenant-a")
+
+    with tenant_scope("tenant-a"), pytest.raises(TenantBudgetExceededError):
+        provider.embed_documents(make_chunks(2))
+    assert client.models.requests == []
+
+    with tenant_scope("tenant-b"):
+        provider.embed_documents(make_chunks(2))  # tenant-b has spent nothing
+    assert len(client.models.requests) == 1
+
+
 def test_budget_reached_mid_document_stops_the_next_request(tmp_path):
     settings = make_settings(daily_budget_usd=0.001)
     provider, client, _, _ = make_provider(tmp_path, settings=settings)
