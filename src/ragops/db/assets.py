@@ -49,6 +49,12 @@ def _asset_record(asset: DocumentAsset) -> AssetRecord:
     )
 
 
+# Sort key: page, kind, top of the bounding box (none first), then id for a stable order.
+def _reading_order(asset: AssetRecord) -> tuple:
+    top = asset.bbox[1] if asset.bbox else -1.0
+    return (asset.page_number, asset.kind, top, asset.id)
+
+
 class AssetRepository:
     """Stores and reads the assets of document versions."""
 
@@ -97,15 +103,14 @@ class AssetRepository:
                 delete(DocumentAsset).where(DocumentAsset.document_version_id == version_id)
             )
 
-    # A version's assets, by page and then kind.
+    # A version's assets in reading order: by page, kind, then top to bottom on the page.
     def for_version(self, version_id: str) -> list[AssetRecord]:
         with Session(self.engine) as session:
             assets = session.scalars(
-                select(DocumentAsset)
-                .where(DocumentAsset.document_version_id == version_id)
-                .order_by(DocumentAsset.page_number, DocumentAsset.kind, DocumentAsset.id)
+                select(DocumentAsset).where(DocumentAsset.document_version_id == version_id)
             ).all()
-            return [_asset_record(asset) for asset in assets]
+            records = [_asset_record(asset) for asset in assets]
+        return sorted(records, key=_reading_order)
 
     # One asset, or None.
     def get(self, asset_id: str) -> AssetRecord | None:

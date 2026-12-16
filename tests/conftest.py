@@ -179,13 +179,15 @@ class FakeLLM:
         self.rewrite = ""
         self.alternatives = []
         self.prompts = []
+        self.images = []  # the images sent with each prompt (None for none)
         self.error_to_raise = None
 
-    def generate_json(self, prompt, schema, *, system_instruction):
+    def generate_json(self, prompt, schema, *, system_instruction, images=None):
         from ragops.providers.gemini import GenerationResult
         from ragops.retrieval.query_transform import AlternativeQueries, RewrittenQuestion
 
         self.prompts.append(prompt)
+        self.images.append(images)
         if self.error_to_raise is not None:
             raise self.error_to_raise
         value = self.answer

@@ -125,6 +125,18 @@ class Settings(BaseSettings):
     # but about half a second a page. It changes which chunks exist, so the chunker id (and
     # the collection name) gets "-tables".
     extract_tables: bool = False
+    # Figures (pictures, and charts drawn as vector graphics) covering at least
+    # min_figure_area_ratio of their page are described by vision_model: one call each, a
+    # picture repeated in the document once, at most max_figures_per_document calls per
+    # document. Descriptions become "figure" chunks; like tables they change the chunk set,
+    # so the chunker id gets "-figures".
+    describe_figures: bool = False
+    max_figures_per_document: int = Field(default=20, ge=1)
+    min_figure_area_ratio: float = Field(default=0.04, gt=0, lt=1)
+    # Sends the pictures of up to max_attached_images figures in the answer's context along
+    # with the question, so the answer model reads the chart itself, not only its description.
+    attach_figure_images: bool = False
+    max_attached_images: int = Field(default=3, ge=1, le=10)
 
     # Limits on what users can send.
     max_upload_mb: int = Field(default=25, gt=0)

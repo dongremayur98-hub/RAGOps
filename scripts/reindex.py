@@ -14,7 +14,8 @@ real run is resumable: a document already in the collection is skipped, and a do
 stopped by a cap or the daily quota is embedded again from its cached batches. Scanned pages
 are re-chunked from the transcriptions stored with the version (P6), never read again. With
 extract_tables, a version's tables are found once and stored as its table assets (not on a
-dry run), then reused.
+dry run), then reused; with describe_figures, its figures are described once by the vision
+model (one call each; a dry run counts the calls instead) and stored the same way.
 Then evaluate it: uv run python scripts/run_eval.py --config <the same config>
 """
 
@@ -27,7 +28,12 @@ from ragops.config import Settings
 from ragops.db.assets import AssetDraft
 from ragops.db.tenancy import tenant_scope
 from ragops.evaluation.runner import load_config, resolve_settings
-from ragops.ingestion.assets import extract_table_assets, pages_with_stored_transcriptions
+from ragops.ingestion.assets import (
+    describe_figures,
+    extract_table_assets,
+    pages_with_stored_transcriptions,
+)
+from ragops.ingestion.pdf_parser import find_figures
 from ragops.ingestion.pipeline import chunks_with_assets, file_suffix, read_clean_pages
 from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
 from ragops.service import RagService, build_service
@@ -48,6 +54,7 @@ def reindex(
 def _reindex(service, operator, embedding_cache, dry_run) -> dict:
     settings = service.settings
     totals = {"documents": 0, "already_indexed": 0, "chunks": 0, "uncached_texts": 0}
+    totals["figure_calls"] = 0  # vision calls made (or, on a dry run, at most needed)
     totals["stopped_by"] = None
     for listed in service.list_documents(operator):
         if listed.current_version_id is None:
@@ -64,6 +71,14 @@ def _reindex(service, operator, embedding_cache, dry_run) -> dict:
         pages = pages_with_stored_transcriptions(pages, stored_assets)
         if settings.extract_tables and not any(a.kind == "table" for a in stored_assets):
             stored_assets = stored_assets + _add_tables(service, record, stored_path, dry_run)
+        if settings.describe_figures and not any(a.kind == "figure" for a in stored_assets):
+            try:
+                figures, calls = _add_figures(service, record, stored_path, dry_run)
+            except UsageLimitError as error:
+                totals["stopped_by"] = f"{record.filename}: {type(error).__name__}: {error}"
+                break
+            stored_assets = stored_assets + figures
+            totals["figure_calls"] += calls
         chunks = chunks_with_assets(record, title, pages, stored_assets, settings)
         totals["chunks"] += len(chunks)
         if embedding_cache is not None:
@@ -99,6 +114,27 @@ def _add_tables(service, record, stored_path, dry_run) -> list[AssetDraft]:
         record.tenant_id, record.id, record.version_id, tables, kinds=("table",)
     )
     return tables
+
+
+# Describes a version's figures with the vision model and stores them as its figure assets
+# (once: later runs reuse them). A dry run only counts the figures, at most the per-document
+# cap: the calls the real run would make. Returns the figures and the calls (made or needed).
+def _add_figures(service, record, stored_path, dry_run) -> tuple[list[AssetDraft], int]:
+    if file_suffix(record.filename) != ".pdf":
+        return [], 0
+    settings = service.settings
+    if dry_run:
+        found = find_figures(stored_path, settings.min_figure_area_ratio)
+        return [], min(len(found), settings.max_figures_per_document)
+    if service.read_image_json is None:
+        raise RuntimeError("describing figures needs a vision model")
+    figures, stats = describe_figures(stored_path, settings, service.read_image_json)
+    for figure in figures:
+        service.file_store.save_asset_image(record.version_id, figure.id, figure.image_png)
+    service.assets.replace_for_version(
+        record.tenant_id, record.id, record.version_id, figures, kinds=("figure",)
+    )
+    return figures, stats["figure_calls"]
 
 
 def main() -> int:

@@ -24,12 +24,13 @@ from ragops.config import Settings
 from ragops.db.assets import AssetDraft, AssetRepository
 from ragops.db.documents import DocumentRepository
 from ragops.ingestion.assets import (
+    describe_figures,
     extract_table_assets,
     label_ocr_chunks,
     transcribe_scanned_pages,
     transcribed_pages,
 )
-from ragops.ingestion.chunking import chunk_pages, chunker_id, table_chunks
+from ragops.ingestion.chunking import chunk_pages, chunker_id, figure_chunks, table_chunks
 from ragops.ingestion.cleaning import clean_text
 from ragops.ingestion.pdf_parser import (
     MARKDOWN_PARSER_VERSION,
@@ -164,6 +165,18 @@ def _run_stages(
         started = time.perf_counter()
         drafts.extend(extract_table_assets(stored_path, settings))
         stage_seconds["tables"] = time.perf_counter() - started
+    if file_suffix(record.filename) == ".pdf" and settings.describe_figures:
+        if read_image_json is None:
+            raise IngestionError("describing figures needs a vision model")
+        started = time.perf_counter()
+        figure_drafts, figure_stats = describe_figures(stored_path, settings, read_image_json)
+        drafts.extend(figure_drafts)
+        if figure_stats["figures_skipped"]:
+            logger.warning(
+                "figures left undescribed by max_figures_per_document",
+                extra={"fields": {"document_id": document_id, **figure_stats}},
+            )
+        stage_seconds["figures"] = time.perf_counter() - started
     if assets is not None:
         _store_assets(record, drafts, assets, file_store)
 
@@ -230,6 +243,8 @@ def extraction_suffix(settings: Settings, filename: str) -> str:
         suffix += "+ocr"
     if settings.extract_tables:
         suffix += "+tables"
+    if settings.describe_figures:
+        suffix += "+figures"
     return suffix
 
 
@@ -248,12 +263,16 @@ def _store_assets(
     assets.replace_for_version(record.tenant_id, record.id, record.version_id, drafts)
 
 
-# The chunker id of the configured chunking setup, for example "sentence-512-64", or
-# "sentence-512-64-tables" when table chunks are added (another set of chunks, so another
-# collection).
+# The chunker id of the configured chunking setup, for example "sentence-512-64", with
+# "-tables" and "-figures" when table or figure chunks are added (another set of chunks, so
+# another collection).
 def settings_chunker_id(settings: Settings) -> str:
-    base = chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
-    return base + "-tables" if settings.extract_tables else base
+    name = chunker_id(settings.chunk_size_tokens, settings.chunk_overlap_tokens, settings.chunker)
+    if settings.extract_tables:
+        name += "-tables"
+    if settings.describe_figures:
+        name += "-figures"
+    return name
 
 
 # Reads a stored original with the parser its type needs (for a PDF, the one the configured
@@ -313,29 +332,48 @@ def make_chunks(
 
 
 # A version's chunks: its pages' text chunks, with those of transcribed scanned pages marked
-# "ocr" and pointing at their page image, then (with extract_tables) each page's table
-# chunks after its text chunks. assets are AssetDrafts during ingestion, or the stored
-# AssetRecords when a version is re-chunked (scripts/reindex.py).
+# "ocr" and pointing at their page image, then each page's table chunks (extract_tables) and
+# figure chunks (describe_figures) after them. assets are AssetDrafts during ingestion, or
+# the stored AssetRecords when a version is re-chunked (scripts/reindex.py).
 def chunks_with_assets(
     record: DocumentRecord, title: str, pages: list[PageText], assets: list, settings: Settings
 ) -> list[Chunk]:
     chunks = make_chunks(record.id, record.version_id, record.filename, title, pages, settings)
     chunks = label_ocr_chunks(chunks, transcribed_pages(assets))
-    if not settings.extract_tables:
-        return chunks
+    if settings.extract_tables:
+        tables = [asset for asset in assets if asset.kind == "table"]
+        chunks = chunks + table_chunks(
+            record.id,
+            record.filename,
+            title,
+            tables,
+            settings.chunk_size_tokens,
+            _next_chunk_index(chunks),
+            version_id=record.version_id,
+        )
+    if settings.describe_figures:
+        figures = [asset for asset in assets if asset.kind == "figure"]
+        chunks = chunks + figure_chunks(
+            record.id,
+            record.filename,
+            title,
+            figures,
+            settings.chunk_size_tokens,
+            settings.chunk_overlap_tokens,
+            _next_chunk_index(chunks),
+            version_id=record.version_id,
+        )
+    return chunks
+
+
+# page number -> the first free chunk index on that page.
+def _next_chunk_index(chunks: list[Chunk]) -> dict[int, int]:
     next_index = {}
-    for chunk in chunks:  # a page's text chunks come in order, so the last one counts
-        next_index[chunk.page_number] = chunk.chunk_index + 1
-    tables = [asset for asset in assets if asset.kind == "table"]
-    return chunks + table_chunks(
-        record.id,
-        record.filename,
-        title,
-        tables,
-        settings.chunk_size_tokens,
-        next_index,
-        version_id=record.version_id,
-    )
+    for chunk in chunks:
+        next_index[chunk.page_number] = max(
+            next_index.get(chunk.page_number, 0), chunk.chunk_index + 1
+        )
+    return next_index
 
 
 # Removes the version's chunks and marks it failed. Each step is best effort: if one fails
