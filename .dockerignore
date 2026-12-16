@@ -1,0 +1,14 @@
+# Nothing secret and nothing big goes into the image: it is built from code and the lockfile.
+.git
+.venv
+.env
+.env.*
+!.env.example
+data/
+eval/runs/
+**/__pycache__
+.pytest_cache
+.ruff_cache
+.claude
+tests
+docs

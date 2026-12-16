@@ -190,6 +190,10 @@ class Settings(BaseSettings):
     job_lease_seconds: float = Field(default=1800.0, ge=60)
     # How long an idle worker waits before looking for new jobs again.
     worker_poll_seconds: float = Field(default=2.0, gt=0, le=60)
+    # The address "python -m ragops.api" listens on. Localhost only by default (plain HTTP and
+    # no TLS); the Docker image sets 0.0.0.0, which only means "inside the container", and
+    # the port must then be published on localhost (docs/adr/0020-docker-image.md).
+    api_host: str = "127.0.0.1"
     # Where the web page (app/streamlit_app.py) finds the API ("python -m ragops.api").
     api_url: str = "http://127.0.0.1:8000"
 
