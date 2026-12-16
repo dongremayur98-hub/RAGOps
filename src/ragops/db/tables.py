@@ -284,6 +284,26 @@ class Message(Base):
     )
 
 
+class AnswerFeedback(Base):
+    """A user's thumbs up (1) or down (-1) on one answer (M8.2 part 2, migration 0008).
+
+    One row per answer: rating again and the row is replaced. It holds ids and the rating only;
+    free-text comments are not accepted, so no user text is stored or sent anywhere.
+    """
+
+    __tablename__ = "answer_feedback"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    message_id: Mapped[str] = mapped_column(String(36), ForeignKey("messages.id"), unique=True)
+    user_id: Mapped[str] = mapped_column(String(36))
+    rating: Mapped[int] = mapped_column(Integer)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+
+    __table_args__ = (CheckConstraint("rating IN (-1, 1)", name="feedback_rating_known"),)
+
+
 class MessageCitation(Base):
     __tablename__ = "message_citations"
 

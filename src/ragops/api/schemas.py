@@ -71,6 +71,19 @@ class ChatIn(BaseModel):
     document_ids: list[str] | None = Field(default=None, max_length=100)
 
 
+class FeedbackIn(BaseModel):
+    # No free-text comment: the API refuses unknown fields, so no user text is stored or sent.
+    model_config = ConfigDict(extra="forbid")
+
+    trace_id: str = Field(min_length=1, max_length=64)  # the trace_id /chat returned
+    rating: Literal["up", "down"]
+
+
+class FeedbackOut(BaseModel):
+    trace_id: str
+    rating: Literal["up", "down"]
+
+
 class CitationOut(Record):
     source_id: str
     document_id: str

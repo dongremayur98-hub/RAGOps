@@ -157,6 +157,18 @@ def thumbnail(client: RagOpsClient, asset_id: str) -> bytes | None:
     return thumbnails[asset_id]
 
 
+# Sends a thumbs up or down for one answer and remembers it for this browser session. A failure
+# is shown, never raised: a feedback button must not break the chat.
+def rate_answer(client: RagOpsClient, trace_id: str, rating: str) -> None:
+    try:
+        client.rate_answer(trace_id, rating)
+        st.session_state.setdefault("ratings", {})[trace_id] = rating
+        st.session_state.pop("feedback_error", None)
+    except Exception as error:
+        logger.error("feedback failed: %s", type(error).__name__)
+        st.session_state["feedback_error"] = friendly_error(error)
+
+
 # One question and its answer: sentences, sources with thumbnails of cited tables and
 # figures, the retrieved context, how it was answered and the trace id.
 def show_turn(client: RagOpsClient, question: str, answer: ChatOut) -> None:
@@ -181,6 +193,18 @@ def show_turn(client: RagOpsClient, question: str, answer: ChatOut) -> None:
             for line in answer.details:
                 st.text(line)
         st.caption(f"trace {answer.trace_id}")
+        given = st.session_state.get("ratings", {}).get(answer.trace_id)
+        up_column, down_column, note_column = st.columns([1, 1, 6])
+        for column, rating, label in ((up_column, "up", "👍"), (down_column, "down", "👎")):
+            column.button(
+                label,
+                key=f"rate-{rating}-{answer.trace_id}",
+                on_click=rate_answer,
+                args=(client, answer.trace_id, rating),
+                type="primary" if given == rating else "secondary",
+            )
+        if given is not None:
+            note_column.caption("Thanks, your rating was saved. Click the other to change it.")
 
 
 def main() -> None:
@@ -218,6 +242,8 @@ def main() -> None:
         show_turn(client, past_question, answer)
     if error_message is not None:
         st.error(error_message)
+    if "feedback_error" in st.session_state:
+        st.error(st.session_state["feedback_error"])
 
 
 main()

@@ -94,6 +94,21 @@ def test_question_shows_answer_and_sources_as_plain_text(app, fake_service, make
     assert any(text.startswith("total: ") for text in texts)
 
 
+# The thumbs buttons store a rating for the answer, and clicking the other one replaces it.
+def test_thumbs_buttons_store_and_replace_a_rating(app, fake_service, make_pdf):
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
+    app.run()
+    app.chat_input[0].set_value(LEAVE_TEXT).run()
+    trace_id = app.session_state["history"][0][1].trace_id
+
+    app.button(key=f"rate-down-{trace_id}").click().run()
+    assert app.session_state["ratings"] == {trace_id: "down"}
+
+    app.button(key=f"rate-up-{trace_id}").click().run()
+    assert app.session_state["ratings"] == {trace_id: "up"}
+    assert not app.exception
+
+
 # Model output must never be rendered: a markdown image could leak data through its URL.
 def test_markdown_and_html_in_an_answer_stay_literal(app, fake_service, fake_llm, make_pdf):
     fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")

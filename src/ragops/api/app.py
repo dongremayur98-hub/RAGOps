@@ -42,6 +42,8 @@ from ragops.api.schemas import (
     ConversationDetailOut,
     ConversationOut,
     DocumentOut,
+    FeedbackIn,
+    FeedbackOut,
     JobOut,
     MessageOut,
     SourceOut,
@@ -57,7 +59,7 @@ from ragops.auth.access import PermissionDeniedError
 from ragops.auth.passwords import WeakPasswordError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError
-from ragops.db.conversations import ConversationNotFoundError
+from ragops.db.conversations import AnswerNotFoundError, ConversationNotFoundError
 from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
 from ragops.db.jobs import JobNotFoundError
@@ -87,6 +89,7 @@ _USER_ERRORS = (
     (DocumentNotFoundError, 404, "not_found"),
     (AssetNotFoundError, 404, "not_found"),
     (ConversationNotFoundError, 404, "not_found"),
+    (AnswerNotFoundError, 404, "not_found"),
     (JobNotFoundError, 404, "not_found"),
     (InvalidAclError, 400, "invalid_request"),
     (UserNotFoundError, 404, "not_found"),
@@ -359,6 +362,17 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             cost_usd=answer.cost_usd,
             trace_id=answer.trace_id,
         )
+
+    # A thumbs up or down on one of the caller's own answers, found by the trace_id /chat
+    # returned. Rating again replaces the rating. Rate-limited like chat.
+    @app.post("/feedback", response_model=FeedbackOut)
+    def feedback(body: FeedbackIn, access: ViewerAccess):
+        limiter.check(
+            f"feedback:user:{access.tenant_id}:{access.user_id}",
+            settings.chat_requests_per_minute_per_user,
+        )
+        service.rate_answer(access, body.trace_id, body.rating)
+        return FeedbackOut(trace_id=body.trace_id, rating=body.rating)
 
     # Today's estimated spend, from the local usage ledger.
     @app.get("/usage/today", response_model=UsageOut)
