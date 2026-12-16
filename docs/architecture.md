@@ -327,5 +327,5 @@ Each phase adds only what it builds. Planned modules:
 - **P4 (built):** `db/` with Alembic `migrations/` (M4.1: `tables.py`, `engine.py`, `documents.py`; M4.2: `copy.py`), `storage/chunk_index.py` and `storage/pg_vector_index.py` (M4.2), `db/jobs.py` and `worker.py` (M4.3), `api/` and `db/conversations.py` (M4.4), `api_client.py` and `ingestion/sections.py` (M4.5).
 - **P5:** `auth/` (passwords, tokens, access_context, permissions), `audit.py`, `tests/security/`.
 - **P6:** `ingestion/assets.py` (M6.1 scanned pages, M6.2 tables, M6.3 figures; M6.4 `list_assets` and `asset_image` in `service.py`, the asset routes, thumbnails), `pdf_parser.find_tables`, `pdf_parser.find_figures`, `chunking.table_chunks` and `chunking.figure_chunks`, `db/assets.py` and migration 0007, `providers/gemini.py` `read_image_json`, `scripts/make_scanned_subset.py`.
-- **P7:** `agents/` (M7.2: `state.py`, `nodes.py`, `graph.py`, `router.py`; budgets follow in M7.3).
+- **P7:** `agents/` (M7.2: `state.py`, `nodes.py`, `graph.py`, `router.py`; `budget.py` (M7.3, [ADR-0027](adr/0027-agent-budgets.md)); checkpointing follows).
 - **P8:** `observability/` (tracing, costs), caching, rate limits, `Dockerfile`, `docs/runbook.md`.

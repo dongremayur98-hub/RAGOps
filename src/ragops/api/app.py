@@ -31,6 +31,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
+from ragops.agents.budget import AgentBudgetExceededError
 from ragops.api.accounts import SelfChangeError
 from ragops.api.accounts import router as accounts_router
 from ragops.api.schemas import (
@@ -201,6 +202,16 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     @app.exception_handler(UsageLimitError)
     def handle_usage_limit(request: Request, error: UsageLimitError):
         return _error(request, 429, "usage_limit", f"Daily limit reached: {error}")
+
+    # One question used up the agent's own budget (M7.3). Not a daily limit: other questions
+    # still work, and the same question can be asked in simpler parts.
+    @app.exception_handler(AgentBudgetExceededError)
+    def handle_agent_budget(request: Request, error: AgentBudgetExceededError):
+        message = (
+            "This question needed more work than one question may use "
+            f"({error.limit}). Try asking its parts one at a time."
+        )
+        return _error(request, 422, "agent_budget_exceeded", message)
 
     @app.exception_handler(HTTPException)
     def handle_http_error(request: Request, error: HTTPException):

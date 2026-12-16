@@ -105,6 +105,15 @@ class Settings(BaseSettings):
     agent_max_sub_questions: int = Field(default=3, ge=1, le=5)
     agent_max_rewrites: int = Field(default=1, ge=0, le=3)
     agent_max_tool_calls: int = Field(default=6, ge=1, le=20)
+    # One question's whole budget (M7.3): model calls, tokens (input + output), estimated cost
+    # in USD and seconds. Exploring stops at 70% of any of them and the answer uses the rest;
+    # a model call that would start past a limit raises AgentBudgetExceededError. The
+    # recursion limit caps graph steps (the longest normal path is about 14).
+    agent_max_llm_calls: int = Field(default=10, ge=1, le=50)
+    agent_max_tokens: int = Field(default=60_000, ge=1_000)
+    agent_max_cost_usd: float = Field(default=0.10, gt=0)
+    agent_timeout_seconds: float = Field(default=90, gt=0)
+    agent_recursion_limit: int = Field(default=25, ge=5, le=100)
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)

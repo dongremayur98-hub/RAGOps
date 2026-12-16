@@ -7,6 +7,7 @@ from pathlib import Path
 
 import pytest
 
+from ragops.agents.budget import AgentBudget, AgentBudgetExceededError
 from ragops.agents.graph import build_agent_graph
 from ragops.agents.nodes import (
     CitationOutsideSearchError,
@@ -166,7 +167,13 @@ def test_retries_are_bounded(max_rewrites):
     searches.results = {"Senate term?": [chunk("s1")], "House term?": [chunk("h1")]}
     searches.results["rewritten query"] = [chunk("r1")]
 
-    state = run(llm, searches, agent_max_rewrites=max_rewrites, agent_max_tool_calls=20)
+    state = run(
+        llm,
+        searches,
+        agent_max_rewrites=max_rewrites,
+        agent_max_tool_calls=20,
+        agent_max_llm_calls=50,
+    )
 
     assert state["rewrites"] == max_rewrites
     assert len(searches.queries) == 2 + 2 * max_rewrites
@@ -180,7 +187,7 @@ def test_searches_stop_at_max_tool_calls():
     )
     searches = Searches({"a?": [chunk("a")], "b?": [chunk("b")], "c?": [chunk("c")]})
 
-    state = run(llm, searches, agent_max_tool_calls=4, agent_max_rewrites=3)
+    state = run(llm, searches, agent_max_tool_calls=4, agent_max_rewrites=3, agent_max_llm_calls=50)
 
     assert len(searches.queries) == state["tool_calls"] == 4
 
@@ -280,3 +287,84 @@ def test_the_agent_searches_only_the_callers_documents(fake_service, make_pdf):
 
     assert not answer.answer_found and answer.sources == []
     assert llm.count(ModelAnswer) == 0
+
+
+# --- M7.3: one question's budget ---
+
+
+# A grader that never says "answered", rewrites allowed: the 7th model call is past 70% of
+# a 10-call budget, so exploring stops and the answer is made from what was found.
+def test_exploring_stops_at_70_percent_of_the_budget_and_the_answer_uses_the_rest():
+    llm = ScriptedLLM(grades=[EvidenceGrade(answered=False, next_query="")])
+    searches = Searches(
+        {
+            "Senate term?": [chunk("s1")],
+            "House term?": [chunk("h1")],
+            "rewritten query": [chunk("r1")],
+        }
+    )
+
+    state = run(llm, searches, agent_max_rewrites=3, agent_max_tool_calls=20)
+
+    assert state["budget_stop"] == "llm_calls"
+    assert state["rewrites"] < 3
+    assert state["answer"].answer_found
+    assert state["llm_calls"] <= 10
+
+
+def test_a_model_call_past_the_hard_limit_raises():
+    llm = ScriptedLLM()
+    searches = Searches({"Senate term?": [chunk("s1")], "House term?": [chunk("h1")]})
+
+    with pytest.raises(AgentBudgetExceededError) as stopped:
+        run(llm, searches, agent_max_cost_usd=0.0015)  # decompose + 1 grade = 0.002
+
+    assert stopped.value.limit == "cost"
+    assert llm.count(ModelAnswer) == 0  # nothing was spent on an answer it could not afford
+
+
+def test_the_token_limit_is_enforced():
+    llm = ScriptedLLM()
+    inner = llm.__call__
+
+    def heavy(prompt, schema, **kwargs):  # every call reports 600 tokens
+        result = inner(prompt, schema, **kwargs)
+        return GenerationResult(result.value, 400, 200, result.cost_usd)
+
+    searches = Searches({"Senate term?": [chunk("s1")], "House term?": [chunk("h1")]})
+
+    with pytest.raises(AgentBudgetExceededError) as stopped:
+        run(heavy, searches, agent_max_tokens=1_000)
+
+    assert stopped.value.limit == "tokens"
+
+
+def test_the_clock_stops_searching():
+    config = settings(agent_timeout_seconds=1)
+    ticks = iter(range(0, 100, 2))  # each reading moves 2 seconds
+    budget = AgentBudget(config, clock=lambda: next(ticks))
+    llm = ScriptedLLM()
+
+    def answer(question, context, generate_json):
+        return answer_question(question, context, config, generate_json)
+
+    graph = build_agent_graph(config, Searches({}), llm, answer, budget=budget)
+    with pytest.raises(AgentBudgetExceededError) as stopped:
+        graph.invoke({"question": "How much longer is a Senate term than a House term?"})
+
+    assert stopped.value.limit == "time"
+
+
+def test_the_recursion_limit_ends_a_loop():
+    from langgraph.errors import GraphRecursionError
+
+    llm = ScriptedLLM(grades=[EvidenceGrade(answered=False, next_query="")])
+    searches = Searches({"Senate term?": [chunk("s1")], "House term?": [chunk("h1")]})
+    config = settings(agent_max_rewrites=3, agent_max_tool_calls=20, agent_max_llm_calls=50)
+
+    def answer(question, context, generate_json):
+        return answer_question(question, context, config, generate_json)
+
+    graph = build_agent_graph(config, searches, llm, answer)
+    with pytest.raises(GraphRecursionError):
+        graph.invoke({"question": "q"}, {"recursion_limit": 6})

@@ -11,6 +11,7 @@ from collections.abc import Callable
 
 from pydantic import BaseModel
 
+from ragops.agents.budget import AgentBudget
 from ragops.agents.state import AgentState
 from ragops.models import Answer, RetrievedChunk
 from ragops.retrieval.query_transform import search_query
@@ -59,16 +60,26 @@ class EvidenceGrade(BaseModel):
 
 
 class Meter:
-    """Wraps generate_json and adds up what its calls used, so a node can report its usage."""
+    """Wraps generate_json and adds up what its calls used, so a node can report its usage.
+    With a budget, each call first checks the question's limits (state holds what earlier
+    nodes used, this meter what the current node has used so far)."""
 
-    def __init__(self, generate_json: Callable):
+    def __init__(
+        self, generate_json: Callable, budget: AgentBudget | None = None, state: dict | None = None
+    ):
         self.generate_json = generate_json
+        self.budget = budget
+        self.state = state or {}
         self.calls = 0
         self.input_tokens = 0
         self.output_tokens = 0
         self.cost_usd = 0.0
 
     def __call__(self, prompt, schema, **kwargs):
+        if self.budget:
+            self.budget.check_before_call(
+                self.state, self.calls, self.input_tokens + self.output_tokens, self.cost_usd
+            )
         result = self.generate_json(prompt, schema, **kwargs)
         self.calls += 1
         self.input_tokens += result.input_tokens
@@ -94,11 +105,13 @@ def _cleaned(text: str, max_chars: int) -> str:
 
 # decompose: the question split into at most max_sub_questions sub-questions, without empty,
 # overlong or repeated ones; the question itself when nothing usable comes back.
-def make_decompose(generate_json: Callable, max_sub_questions: int, max_chars: int):
+def make_decompose(
+    generate_json: Callable, max_sub_questions: int, max_chars: int, budget: AgentBudget
+):
     instruction = DECOMPOSE_INSTRUCTION.format(max_sub_questions=max_sub_questions)
 
     def decompose(state: AgentState) -> dict:
-        meter = Meter(generate_json)
+        meter = Meter(generate_json, budget, state)
         question = state["question"]
         prompt = f"<question>\n{html.escape(question, quote=False)}\n</question>\n"
         result = meter(prompt, SubQuestions, system_instruction=instruction)
@@ -118,6 +131,7 @@ def make_decompose(generate_json: Callable, max_sub_questions: int, max_chars: i
             "next_queries": ["" for _ in sub_questions],
             "rewrites": 0,
             "tool_calls": 0,
+            "budget_stop": "",
             **meter.usage(),
         }
 
@@ -126,13 +140,16 @@ def make_decompose(generate_json: Callable, max_sub_questions: int, max_chars: i
 
 # retrieve: searches every pending sub-question's query with search, the caller's authorized
 # retrieval, while searches remain under max_tool_calls.
-def make_retrieve(search: Callable[[str], list[RetrievedChunk]], max_tool_calls: int):
+def make_retrieve(
+    search: Callable[[str], list[RetrievedChunk]], max_tool_calls: int, budget: AgentBudget
+):
     def retrieve(state: AgentState) -> dict:
         found = list(state["found"])
         tool_calls = state["tool_calls"]
         for index in state["pending"]:
             if tool_calls >= max_tool_calls:
                 break
+            budget.check_time()
             found[index] = search(state["queries"][index])
             tool_calls += 1
         return {"found": found, "tool_calls": tool_calls}
@@ -164,9 +181,9 @@ def _grade_prompt(sub_question: str, chunks: list[RetrievedChunk], facts: list[s
 # grade: a pending sub-question stays pending when nothing it found reaches
 # min_similarity (no model call), or when the model says the passages don't answer it; the
 # model may also suggest what to search next.
-def make_grade(generate_json: Callable, min_similarity: float, max_chars: int):
+def make_grade(generate_json: Callable, min_similarity: float, max_chars: int, budget: AgentBudget):
     def grade(state: AgentState) -> dict:
-        meter = Meter(generate_json)
+        meter = Meter(generate_json, budget, state)
         still_pending = []
         next_queries = list(state["next_queries"])
         # Not yet answered; a sub-question answered earlier in this round counts as known.
@@ -185,16 +202,29 @@ def make_grade(generate_json: Callable, min_similarity: float, max_chars: int):
             else:
                 still_pending.append(index)
                 next_queries[index] = _cleaned(verdict.next_query, max_chars)
-        return {"pending": still_pending, "next_queries": next_queries, **meter.usage()}
+        # Spent enough to stop exploring? Then answer with what was found (graph.py routes).
+        spent_state = {
+            "llm_calls": state.get("llm_calls", 0) + meter.calls,
+            "input_tokens": state.get("input_tokens", 0) + meter.input_tokens,
+            "output_tokens": state.get("output_tokens", 0) + meter.output_tokens,
+            "cost_usd": state.get("cost_usd", 0.0) + meter.cost_usd,
+        }
+        stop = budget.stop_exploring(spent_state) if still_pending else None
+        return {
+            "pending": still_pending,
+            "next_queries": next_queries,
+            "budget_stop": stop or "",
+            **meter.usage(),
+        }
 
     return grade
 
 
 # rewrite: a new query for every pending sub-question, the grader's suggestion when it made
 # one, otherwise a search-query rewrite of the sub-question (one model call).
-def make_rewrite(generate_json: Callable, max_chars: int):
+def make_rewrite(generate_json: Callable, max_chars: int, budget: AgentBudget):
     def rewrite(state: AgentState) -> dict:
-        meter = Meter(generate_json)
+        meter = Meter(generate_json, budget, state)
         queries = list(state["queries"])
         for index in state["pending"]:
             suggestion = state["next_queries"][index]
@@ -224,10 +254,12 @@ def merged_context(found: list[list[RetrievedChunk]]) -> list[RetrievedChunk]:
 # synthesize: the existing answer step (context selection, abstention, citation validation)
 # on the merged results, through answer(question, context, generate_json).
 def make_synthesize(
-    answer: Callable[[str, list[RetrievedChunk], Callable], Answer], generate_json: Callable
+    answer: Callable[[str, list[RetrievedChunk], Callable], Answer],
+    generate_json: Callable,
+    budget: AgentBudget,
 ):
     def synthesize(state: AgentState) -> dict:
-        meter = Meter(generate_json)
+        meter = Meter(generate_json, budget, state)
         result = answer(state["question"], merged_context(state["found"]), meter)
         return {"answer": result, **meter.usage()}
 
