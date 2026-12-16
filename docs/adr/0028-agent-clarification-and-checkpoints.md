@@ -1,6 +1,6 @@
 # 0028. Asking one clarifying question: `interrupt()` before any retrieval, with a text-free checkpoint
 
-- **Status:** Proposed (design for M7.3 part 2; nothing is built; the owner approves or changes it first)
+- **Status:** Accepted (the owner chose A on 2026-12-16; built in M7.3 part 2; off by default, see "Implementation notes")
 - **Date:** 2026-12-16
 - **Builds on:** [ADR-0019](0019-agent-for-complex-questions.md), [ADR-0027](0027-agent-budgets.md), [ADR-0014](0014-authorization-prefilter-and-row-level-security.md), [ADR-0015](0015-audit-log-and-rate-limits.md)
 
@@ -35,7 +35,17 @@ What this means here: **a checkpoint of a mid-run agent holds retrieved document
 - One more table and a purge to keep alive; `scripts/restore_check.py` would count the new table; the runbook gains the `setup()` step.
 - The Streamlit page needs a pending-question state; one more thing to keep plain text (no HTML).
 
-## Questions for the owner
+## Implementation notes (what changed while building)
+- **Two graphs instead of one.** The text-free checkpoint is structural, not just placed: `build_agent_graph` returns an `AgentGraph` of a *front* graph (`decompose`, `clarify`; the only one with a checkpointer) and a *back* graph (`retrieve` through `validate`; never checkpointed). The front graph has no node that can see a document, so no later change to the back graph can put text in a checkpoint. After a reply the front graph decomposes again (so the sub-questions use the clarification; the second decompose can't ask) and then the back graph runs from its state.
+- **The pause table has no question hash**, and holds ids, the optional conversation and document filter, the checkpoint thread id and the expiry. The question and the user's reply are in the checkpoint (the typed question is kept as `asked`).
+- **The stored conversation holds the question as typed and the final answer.** The clarifying question and the reply are not stored as messages (a follow-up's history therefore doesn't include them).
+- **The wall-clock limit restarts at the reply**; calls, tokens and cost carry across the pause (they are in the state).
+- **Expired pauses are removed lazily**: on the same tenant's next chat or reply. A run that doesn't pause deletes its checkpoint thread at once.
+- **A failed reply** (budget, model error) removes the pause; the user asks again.
+- **The evaluation runner never pauses**: `ask_with_details` pauses only when `chat` passes a pause target.
+- **Not run:** PostgreSQL's saver (tested in CI only), the page against a real browser, and any real Gemini call.
+
+## Questions for the owner (answered 2026-12-16: A; no, the clarifying question reads no documents; defaults accepted)
 1. A (pause and resume, as above) or B (a plain follow-up)? I recommend A only if you want to learn LangGraph's persistence and `interrupt()`, which this project is partly for; B is better engineering if only the behavior matters.
 2. Should the clarifying question be allowed to read documents at all (alternative D)? I recommend not.
 3. TTL of 30 minutes, and one clarification per question: acceptable defaults?

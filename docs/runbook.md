@@ -48,6 +48,7 @@ typo fails at startup rather than silently doing nothing.
    `CREATE ROLE ragops_app LOGIN PASSWORD '...';` then
    `python -m ragops.db.app_role ragops_app | psql "<owner URL>"`. Row-level security binds
    only a role that owns no table, is not a superuser and has no BYPASSRLS.
+3b. **Checkpoint tables** (only if `RAGOPS_AGENT_CLARIFICATION=true` with pgvector): as the owner, `RAGOPS_DATABASE_URL=<owner URL> python -m ragops.agents.checkpoint setup`, then repeat step 3 so the app role is granted on them. They hold paused agent questions for 30 minutes; they are not in `scripts/restore_check.py`'s counts and need no backup.
 4. **Start the API and the worker** with `RAGOPS_DATABASE_URL` set to the app role's URL.
 5. **Create the first admin**: `python -m ragops.auth create-user --email you@example.com --role admin`
    (asks for the password; needs a terminal on the server). Other tenants:

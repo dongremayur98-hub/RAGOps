@@ -18,11 +18,13 @@ from ragops.config import Settings
 from ragops.db.app_role import grant_statements
 from ragops.db.assets import AssetDraft, AssetRepository
 from ragops.db.audit import AuditLog
+from ragops.db.clarifications import ClarificationRepository
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.engine import create_db_engine
 from ragops.db.jobs import JobQueue
-from ragops.db.tables import DEFAULT_TENANT_ID
+from ragops.db.tables import DEFAULT_TENANT_ID, utc_now
+from ragops.db.tenancy import tenant_scope
 from ragops.db.users import UserRepository
 from ragops.logging_setup import TraceWriter
 from ragops.models import AclEntry, Chunk
@@ -100,7 +102,7 @@ def make_service(engine, tmp_path, fake_embedder, fake_llm) -> RagService:
 
 
 # Two tenants, each with a user in a group, a document shared with that group, its chunks,
-# a job, a chat and a rating of its answer: a row in every tenant-scoped table.
+# a job, a chat, a rating of its answer and a paused run: a row in every tenant-scoped table.
 def seed(service, make_pdf, make_canary):
     canaries = {}
     callers = {}
@@ -118,6 +120,10 @@ def seed(service, make_pdf, make_canary):
         service.assets.replace_for_version(tenant_id, document.id, document.version_id, [table])
         _conversation, answer, _seconds = service.chat(access, text_of_document)
         service.rate_answer(access, answer.trace_id, "up")
+        with tenant_scope(tenant_id):  # a paused agent run (M7.3 part 2)
+            ClarificationRepository(service.conversations.engine).create(
+                access, str(uuid.uuid4()), None, None, utc_now(), 30
+            )
         callers[name] = SimpleNamespace(access=access, text=text_of_document, document=document)
     return canaries, callers
 
