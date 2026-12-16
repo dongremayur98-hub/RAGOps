@@ -66,6 +66,7 @@ from ragops.models import (
     SearchScope,
     Submission,
 )
+from ragops.observability.langfuse_export import build_exporter
 from ragops.providers.gemini import GeminiProvider, build_client
 from ragops.redaction import redact_pii
 from ragops.retrieval.context import expand_with_neighbors
@@ -1035,6 +1036,12 @@ def _trace_record(
     return record
 
 
+# The places a trace record goes after the local file: Langfuse Cloud when its keys are set.
+def _trace_exporters(settings: Settings) -> list:
+    exporter = build_exporter(settings)
+    return [] if exporter is None else [exporter]
+
+
 # Creates the real parts, each with its own file or folder under settings.data_dir.
 def build_service(settings: Settings) -> RagService:
     data_dir = settings.data_dir
@@ -1080,5 +1087,5 @@ def build_service(settings: Settings) -> RagService:
         read_image_json=provider.read_image_json,
         file_store=FileStore(data_dir / "files"),
         usage_ledger=usage_ledger,
-        traces=TraceWriter(data_dir / "traces"),
+        traces=TraceWriter(data_dir / "traces", exporters=_trace_exporters(settings)),
     )
