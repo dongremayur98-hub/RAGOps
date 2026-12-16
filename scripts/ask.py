@@ -7,6 +7,7 @@ Run from the repo root (needs the key; one query embedding and at most one LLM c
 import argparse
 import sys
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.presentation import source_lines
 from ragops.service import build_service
@@ -21,7 +22,7 @@ def main() -> int:
     arguments = parser.parse_args()
 
     service = build_service(Settings())
-    answer = service.ask(arguments.question, document_ids=arguments.document_ids)
+    answer = service.ask(operator_access(), arguments.question, document_ids=arguments.document_ids)
 
     if answer.answer_found:
         for sentence in answer.sentences:

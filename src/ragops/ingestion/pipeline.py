@@ -18,6 +18,7 @@ from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
+from ragops.auth.access import AccessContext
 from ragops.config import Settings
 from ragops.db.documents import DocumentRepository
 from ragops.ingestion.chunking import chunk_pages, chunker_id
@@ -48,11 +49,13 @@ class IngestionError(Exception):
 # document_id, when given, makes the file that document's next version. Returns the record,
 # whether a new document or version was registered, and whether it needs ingesting (new, or a
 # failed one to retry). original_filename is the name the user uploaded; path may be a
-# temporary file.
+# temporary file. A new document belongs to owner's tenant and is owned by them; the caller
+# checks that owner may write document_id first.
 def register_upload(
     path: Path,
     original_filename: str,
     *,
+    owner: AccessContext,
     settings: Settings,
     registry: DocumentRepository,
     file_store: FileStore,
@@ -61,7 +64,7 @@ def register_upload(
     # An invalid file raises InvalidFileError here, before anything is stored.
     validated = validate_upload(path, original_filename, settings.max_upload_mb, settings.max_pages)
     if document_id is None:
-        record, created = registry.create_or_get(original_filename, validated)
+        record, created = registry.create_or_get(original_filename, validated, owner)
     else:
         record, created = registry.add_version(document_id, original_filename, validated)
     if record.deleted_at is not None:
@@ -130,7 +133,7 @@ def _run_stages(
     started = time.perf_counter()
     registry.update_status(version_id, "indexing")
     vector_index.delete_version(document_id, version_id)  # leftovers of a failed attempt
-    vector_index.upsert(chunks, vectors)
+    vector_index.upsert(chunks, vectors, tenant_id=record.tenant_id)
     indexed_count = vector_index.count(document_id, version_id)
     if indexed_count != len(chunks):
         raise IngestionError(

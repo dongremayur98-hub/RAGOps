@@ -17,7 +17,7 @@ from datetime import timedelta
 from sqlalchemy import Engine, and_, or_, select, update
 from sqlalchemy.orm import Session
 
-from ragops.db.tables import DEFAULT_TENANT_ID, IngestionJob, iso_utc, utc_now
+from ragops.db.tables import IngestionJob, iso_utc, utc_now
 from ragops.models import JobRecord
 
 # Stored error messages are cut to this length; the full error is in the worker's log.
@@ -37,7 +37,12 @@ def _record(job: IngestionJob) -> JobRecord:
         run_after=iso_utc(job.run_after),
         created_at=iso_utc(job.created_at),
         updated_at=iso_utc(job.updated_at),
+        tenant_id=job.tenant_id,
     )
+
+
+class JobNotFoundError(LookupError):
+    """No job with this id is visible to the caller. The message is shown to users."""
 
 
 class JobQueue:
@@ -50,14 +55,19 @@ class JobQueue:
         self.lease_seconds = lease_seconds
         self.retry_seconds = retry_seconds
 
-    # Queues a job that may run at once.
+    # Queues a job of this tenant's document that may run at once.
     def enqueue(
-        self, kind: str, document_id: str, version_id: str | None, max_attempts: int
+        self,
+        kind: str,
+        document_id: str,
+        version_id: str | None,
+        max_attempts: int,
+        tenant_id: str,
     ) -> JobRecord:
         now = utc_now()
         job = IngestionJob(
             id=str(uuid.uuid4()),
-            tenant_id=DEFAULT_TENANT_ID,
+            tenant_id=tenant_id,
             document_id=document_id,
             document_version_id=version_id,
             kind=kind,

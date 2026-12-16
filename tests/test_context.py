@@ -50,3 +50,18 @@ def test_the_first_chunk_of_a_page_has_no_earlier_neighbor_and_missing_ones_are_
 
     assert expanded.text == "text 0"
     assert asked == [["d:4:1"]]  # index -1 is never asked for
+
+
+# From a document's second version on, chunk ids start with the version id, not the
+# document id; neighbors are looked up by the version's ids.
+def test_neighbors_of_a_later_version_are_found():
+    version_chunks = []
+    for index in (1, 3):
+        version_chunks.append(Chunk(f"v2:1:{index}", "d", "a.pdf", "A", 1, index, f"text {index}"))
+    get_chunks, asked = store(*version_chunks)
+    found = RetrievedChunk("v2:1:2", "d", "a.pdf", "A", 1, 2, "text 2", 0.8)
+
+    (expanded,) = expand_with_neighbors([found], get_chunks)
+
+    assert asked == [["v2:1:1", "v2:1:3"]]
+    assert expanded.text == "text 1\ntext 2\ntext 3"

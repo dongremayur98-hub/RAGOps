@@ -4,9 +4,12 @@ import copy
 import importlib.util
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.providers.gemini import DailyQuotaExceededError
 from ragops.storage.embedding_cache import EmbeddingCache
 from ragops.storage.vector_index import VectorIndex
+
+OPERATOR = operator_access()
 
 SCRIPT_PATH = Path(__file__).parent.parent / "scripts" / "reindex.py"
 SENTENCE = "Employees accrue annual leave every month of the year.\n"
@@ -32,7 +35,7 @@ def experiment_service(fake_service, tmp_path):
 def test_reindex_builds_the_experiment_collection_without_touching_the_default(
     fake_service, make_pdf, tmp_path
 ):
-    ingested = fake_service.ingest(make_pdf([SENTENCE * 40]), "leave.pdf")
+    ingested = fake_service.ingest(OPERATOR, make_pdf([SENTENCE * 40]), "leave.pdf")
     default_count = fake_service.vector_index.count()
     experiment = experiment_service(fake_service, tmp_path)
 
@@ -46,7 +49,7 @@ def test_reindex_builds_the_experiment_collection_without_touching_the_default(
 
 
 def test_reindex_skips_documents_already_in_the_collection(fake_service, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([SENTENCE * 40]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([SENTENCE * 40]), "leave.pdf")
     experiment = experiment_service(fake_service, tmp_path)
     script = load_script()
     script.reindex(experiment)
@@ -58,7 +61,7 @@ def test_reindex_skips_documents_already_in_the_collection(fake_service, make_pd
 
 
 def test_dry_run_counts_uncached_texts_and_indexes_nothing(fake_service, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([SENTENCE * 40]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([SENTENCE * 40]), "leave.pdf")
     experiment = experiment_service(fake_service, tmp_path)
     cache = EmbeddingCache(tmp_path / "embedding_cache.sqlite3")
 
@@ -69,7 +72,7 @@ def test_dry_run_counts_uncached_texts_and_indexes_nothing(fake_service, make_pd
 
 
 def test_the_daily_quota_stops_the_run_cleanly(fake_service, fake_embedder, make_pdf, tmp_path):
-    fake_service.ingest(make_pdf([SENTENCE * 40]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([SENTENCE * 40]), "leave.pdf")
     experiment = experiment_service(fake_service, tmp_path)
     fake_embedder.error_to_raise = DailyQuotaExceededError("quota")
 

@@ -3,7 +3,10 @@
 import importlib.util
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.evaluation.golden import GoldenItem
+
+OPERATOR = operator_access()
 
 SCRIPT_PATH = Path(__file__).parent.parent / "scripts" / "eval_retrieval.py"
 PAYROLL_TEXT = "Payroll taxes are withheld from every paycheck."
@@ -37,7 +40,7 @@ def make_item(question, evidence_file, page):
 # The fake embedder gives a question equal to a chunk's text that chunk's own vector, so the
 # leave question finds page 2 first. Evidence names "hr/leave.pdf"; only the base name counts.
 def test_evidence_page_found_first_scores_full_marks(fake_service, make_pdf):
-    fake_service.ingest(make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([PAYROLL_TEXT, LEAVE_TEXT]), "leave.pdf")
     item = make_item(LEAVE_TEXT, "hr/leave.pdf", 2)
 
     rows = load_script().evaluate_items(fake_service, [item])
@@ -51,7 +54,7 @@ def test_evidence_page_found_first_scores_full_marks(fake_service, make_pdf):
 # Evidence in a file that was never ingested scores 0 and is flagged, instead of crashing,
 # so a run on a partly ingested corpus is visible as such.
 def test_evidence_in_a_document_not_indexed_scores_zero_and_is_flagged(fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     item = make_item(LEAVE_TEXT, "hr/missing.pdf", 1)
 
     rows = load_script().evaluate_items(fake_service, [item])
@@ -65,7 +68,7 @@ def test_evidence_in_a_document_not_indexed_scores_zero_and_is_flagged(fake_serv
 def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeypatch, capsys):
     import json
 
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     unanswerable = make_item("What is the dress code?", "hr/leave.pdf", 1).model_copy(
         update={"id": "hr-002", "answerable": False, "evidence": [], "type": "unanswerable"}
     )
@@ -105,7 +108,7 @@ def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeyp
 
 # The right page is not enough: a chunk that doesn't hold the quote's words is not evidence.
 def test_chunk_on_the_evidence_page_without_the_quote_is_not_a_hit(fake_service, make_pdf):
-    fake_service.ingest(make_pdf([LEAVE_TEXT]), "leave.pdf")
+    fake_service.ingest(OPERATOR, make_pdf([LEAVE_TEXT]), "leave.pdf")
     item = make_item(LEAVE_TEXT, "hr/leave.pdf", 1)
     item.evidence[0].quote = "Payroll taxes are withheld."
 

@@ -20,6 +20,8 @@ from ragops.db.engine import (
     prepare_database,
     resolve_database_url,
 )
+from ragops.db.tables import DEFAULT_TENANT_ID
+from ragops.db.tenancy import tenant_scope
 
 
 def main() -> int:
@@ -35,7 +37,8 @@ def main() -> int:
 
     source = create_db_engine(source_url)
     prepare_database(source)
-    import_old_registry(source, settings.data_dir / "registry.sqlite3")
+    with tenant_scope(DEFAULT_TENANT_ID):  # the old registry had only the default tenant
+        import_old_registry(source, settings.data_dir / "registry.sqlite3")
     destination = create_db_engine(destination_url)
     prepare_database(destination)  # refuses a PostgreSQL schema that isn't current
 

@@ -3,11 +3,18 @@
 The UI and the scripts call RagService and never the modules behind it. Its parts arrive as
 constructor arguments, so tests can pass fakes (for example a FakeEmbedder for Gemini).
 Use cases: submit (an upload, ingested by a job) and ingest (submit, then run that job at
-once), ask (and retrieve, its search step; ask_with_details for evaluation), list_documents,
-request_delete (hide now, purge in a job) and delete_document (both at once), and
-run_next_job for workers.
+once), ask (and retrieve, its search step; ask_with_details for evaluation), chat,
+list_documents, request_delete (hide now, purge in a job) and delete_document (both at once),
+sharing (get_acl, set_acl), and run_next_job for workers.
+
+Authorization (M5.3): every use case but run_next_job takes the caller's AccessContext as its
+first argument and runs inside the caller's tenant scope (Row-Level Security on PostgreSQL).
+Retrieval first turns the caller into a SearchScope, the documents they may read, chosen in
+SQL; every chunk index search takes that scope, and a chunk from outside it is refused
+(AccessViolationError) rather than shown. Scripts act as operator_access().
 """
 
+import functools
 import hashlib
 import logging
 import re
@@ -18,12 +25,14 @@ from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 
+from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
-from ragops.db.documents import DocumentRepository, import_old_registry
+from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
-from ragops.db.jobs import JobQueue
-from ragops.db.tables import utc_now
+from ragops.db.jobs import JobNotFoundError, JobQueue
+from ragops.db.tables import DEFAULT_TENANT_ID, PERMISSIONS, PRINCIPAL_TYPES, utc_now
+from ragops.db.tenancy import tenant_scope, worker_scope
 from ragops.db.users import UserRepository
 from ragops.generation.answer import answer_question
 from ragops.ingestion.pipeline import (
@@ -34,13 +43,16 @@ from ragops.ingestion.pipeline import (
 )
 from ragops.logging_setup import TraceWriter, trace_id_var
 from ragops.models import (
+    AclEntry,
     Answer,
     Chunk,
     ConversationRecord,
     DocumentRecord,
     IngestionResult,
     JobRecord,
+    MessageRecord,
     RetrievedChunk,
+    SearchScope,
     Submission,
 )
 from ragops.providers.gemini import GeminiProvider, build_client
@@ -76,8 +88,37 @@ INLINE_WORKER = "inline"
 INTERRUPTED_STATUSES = ("parsing", "chunking", "embedding", "indexing")
 
 
+# Shown instead of a stored answer that cites a document the caller can no longer read
+# (deleted, or no longer shared with them).
+HIDDEN_ANSWER = "This answer is hidden: it cites a document you can no longer read."
+
+
 class InvalidQuestionError(ValueError):
     """The question is empty or too long. The message is shown to the user."""
+
+
+class InvalidAclError(ValueError):
+    """A grant names an unknown kind, permission, user or group. Shown to the user."""
+
+
+class AccessViolationError(RuntimeError):
+    """A search returned a chunk outside the caller's scope. That is a bug in a chunk index;
+    the request fails instead of answering from it."""
+
+
+# Runs a use case as its caller: the first argument must be an AccessContext (a TypeError
+# otherwise, so a call that forgets it fails at once), and every database transaction inside
+# belongs to the caller's tenant.
+def _as_caller(method):
+    @functools.wraps(method)
+    def run(self, *args, **kwargs):
+        access = args[0] if args else kwargs.get("access")
+        if not isinstance(access, AccessContext):
+            raise TypeError(f"{method.__name__} needs the caller's AccessContext first")
+        with tenant_scope(access.tenant_id):
+            return method(self, *args, **kwargs)
+
+    return run
 
 
 class RagService:
@@ -117,41 +158,58 @@ class RagService:
         # Scripts and the UI read today's spend from it.
         self.usage_ledger = usage_ledger
 
-    # Registers an upload and queues the job that ingests it; a worker runs the job.
-    # document_id, when given, makes the file that document's next version. A file that is
+    # Registers an upload and queues the job that ingests it; a worker runs the job. A new
+    # document is owned by the caller. document_id, when given, makes the file that
+    # document's next version (the caller must be allowed to change it). A file that is
     # already ready or being ingested gets no new job. max_attempts defaults to
     # settings.job_max_attempts.
+    @_as_caller
     def submit(
         self,
+        access: AccessContext,
         path: Path,
         original_filename: str,
         document_id: str | None = None,
         max_attempts: int | None = None,
     ) -> Submission:
+        if document_id is not None:
+            self._require(access, document_id, "write")
         record, created, needs_ingest = register_upload(
             path,
             original_filename,
+            owner=access,
             settings=self.settings,
             registry=self.registry,
             file_store=self.file_store,
             document_id=document_id,
         )
+        if not created and self.registry.permission(access, record.id) is None:
+            # The tenant already has this exact file in a document the caller may not read.
+            # They hold its bytes, so letting them read it reveals nothing new.
+            self.registry.grant(record.id, AclEntry("user", access.user_id, "read"))
         job = None
         if needs_ingest:
             # A version gets one ingest job at a time; a repeated upload reuses it.
             job = self.jobs.active_for_version(record.version_id)
             if job is None:
                 attempts = max_attempts or self.settings.job_max_attempts
-                job = self.jobs.enqueue("ingest", record.id, record.version_id, attempts)
+                job = self.jobs.enqueue(
+                    "ingest", record.id, record.version_id, attempts, tenant_id=record.tenant_id
+                )
         return Submission(record=record, created=created, job=job)
 
     # Ingests one uploaded file now (scripts, the Streamlit page, tests): submits it, then runs
     # its job here instead of waiting for a worker. One attempt: a failure is raised to the
     # caller, who decides whether to upload again. See ingestion/pipeline.py for the stages.
+    @_as_caller
     def ingest(
-        self, path: Path, original_filename: str, document_id: str | None = None
+        self,
+        access: AccessContext,
+        path: Path,
+        original_filename: str,
+        document_id: str | None = None,
     ) -> IngestionResult:
-        submission = self.submit(path, original_filename, document_id, max_attempts=1)
+        submission = self.submit(access, path, original_filename, document_id, max_attempts=1)
         record = submission.record
         claimed = None
         if submission.job is not None:
@@ -173,33 +231,141 @@ class RagService:
             stage_seconds=stage_seconds,
         )
 
-    # Every document not being deleted, the most recent upload first.
-    def list_documents(self) -> list[DocumentRecord]:
-        return self.registry.list_documents()
+    # The documents the caller may read and that are not being deleted, newest upload first.
+    @_as_caller
+    def list_documents(self, access: AccessContext) -> list[DocumentRecord]:
+        return self.registry.list_documents(access)
+
+    # One document the caller may read, with its newest version; DocumentNotFoundError for
+    # an unknown, deleted or unshared one (the same answer, so ids can't be probed).
+    @_as_caller
+    def get_document(self, access: AccessContext, document_id: str) -> DocumentRecord:
+        self._require(access, document_id, "read")
+        return self.registry.get(document_id)
+
+    # The jobs of a document the caller may read, newest first.
+    @_as_caller
+    def document_jobs(self, access: AccessContext, document_id: str) -> list[JobRecord]:
+        self._require(access, document_id, "read")
+        return self.jobs.for_document(document_id)
+
+    # One job of the caller's tenant whose document they may read (also while it is being
+    # deleted). Once a purge has removed the document, its job is shown to editors and admins,
+    # who may delete documents; it holds only ids and a status.
+    @_as_caller
+    def get_job(self, access: AccessContext, job_id: str) -> JobRecord:
+        job = self.jobs.get(job_id)
+        if job is None or job.tenant_id != access.tenant_id:
+            raise JobNotFoundError("That job does not exist.")
+        if self.registry.get(job.document_id) is None:
+            visible = access.has_role("editor")
+        else:
+            visible = self.registry.permission(access, job.document_id, include_deleted=True)
+        if not visible:
+            raise JobNotFoundError("That job does not exist.")
+        return job
 
     # Hides a document from lists and retrieval at once and queues the job that removes its
-    # chunks, files and rows. Raises DocumentNotFoundError for an unknown id.
-    def request_delete(self, document_id: str) -> JobRecord:
+    # chunks, files and rows. The caller must be allowed to change it.
+    @_as_caller
+    def request_delete(self, access: AccessContext, document_id: str) -> JobRecord:
+        record = self._require(access, document_id, "write")
         self.registry.soft_delete(document_id)
-        return self.jobs.enqueue("purge", document_id, None, self.settings.job_max_attempts)
+        return self.jobs.enqueue(
+            "purge", document_id, None, self.settings.job_max_attempts, tenant_id=record.tenant_id
+        )
 
     # Deletes a document completely now: hides it, then runs its purge job here.
-    def delete_document(self, document_id: str) -> None:
-        job = self.request_delete(document_id)
+    @_as_caller
+    def delete_document(self, access: AccessContext, document_id: str) -> None:
+        job = self.request_delete(access, document_id)
         claimed = self.jobs.claim(INLINE_WORKER, job_id=job.id)
         if claimed is not None:
             self._run_job(claimed, INLINE_WORKER)
 
-    # Claims and runs the oldest due job, for a worker. Returns the job as claimed, or None
-    # when there was nothing to do. A failed job is recorded (and retried later), not raised.
+    # The grants of a document the caller may change. The owner and admins need none.
+    @_as_caller
+    def get_acl(self, access: AccessContext, document_id: str) -> list[AclEntry]:
+        self._require(access, document_id, "write")
+        return self.registry.acl(document_id)
+
+    # Replaces a document's grants. Each names a user or group of the caller's tenant, or the
+    # tenant itself; anything else is an InvalidAclError. Takes effect on the next question.
+    @_as_caller
+    def set_acl(
+        self, access: AccessContext, document_id: str, entries: list[AclEntry]
+    ) -> list[AclEntry]:
+        self._require(access, document_id, "write")
+        group_ids = {group.id for group in self.users.list_groups(access.tenant_id)}
+        for entry in entries:
+            if entry.principal_type not in PRINCIPAL_TYPES or entry.permission not in PERMISSIONS:
+                raise InvalidAclError(f"unknown grant {entry.principal_type}/{entry.permission}")
+            if entry.principal_type == "tenant":
+                known = entry.principal_id == access.tenant_id
+            elif entry.principal_type == "group":
+                known = entry.principal_id in group_ids
+            else:
+                known = self.users.get(access.tenant_id, entry.principal_id) is not None
+            if not known:
+                raise InvalidAclError(f"no {entry.principal_type} {entry.principal_id} here")
+        self.registry.replace_acl(document_id, entries)
+        return self.registry.acl(document_id)
+
+    # The caller's conversations, the most recently active first.
+    @_as_caller
+    def list_conversations(self, access: AccessContext) -> list[ConversationRecord]:
+        return self.conversations.list_for_user(access)
+
+    # One of the caller's conversations with its messages. An answer that cites a document
+    # the caller can no longer read (deleted, or no longer shared) is hidden, with its
+    # citations; their questions stay.
+    @_as_caller
+    def conversation_detail(
+        self, access: AccessContext, conversation_id: str
+    ) -> tuple[ConversationRecord, list[MessageRecord]]:
+        conversation = self.conversations.get(conversation_id, access)
+        if conversation is None:
+            raise ConversationNotFoundError("That conversation does not exist.")
+        messages = self.conversations.messages(conversation_id)
+        cited = set()
+        for message in messages:
+            for citation in message.citations:
+                cited.add(citation.document_id)
+        readable = self.registry.readable_document_ids(access, sorted(cited))
+        shown = []
+        for message in messages:
+            for citation in message.citations:
+                if citation.document_id not in readable:
+                    message = replace(message, content=HIDDEN_ANSWER, citations=[])
+                    break
+            shown.append(message)
+        return conversation, shown
+
+    # The document if the caller may read it (needed "read") or change it ("write": their
+    # permission and the editor role). An unknown, deleted or unshared document is
+    # DocumentNotFoundError, so its existence isn't revealed; one they may only read is
+    # PermissionDeniedError when they try to change it.
+    def _require(self, access: AccessContext, document_id: str, needed: str) -> DocumentRecord:
+        permission = self.registry.permission(access, document_id)
+        if permission is None:
+            raise DocumentNotFoundError("That document does not exist.")
+        if needed == "write" and (permission != "write" or not access.has_role("editor")):
+            raise PermissionDeniedError("You may read this document but not change it.")
+        return self.registry.get(document_id)
+
+    # Claims and runs the oldest due job of any tenant, for a worker, then runs it inside its
+    # tenant's scope. Returns the job as claimed, or None when there was nothing to do. A
+    # failed job is recorded (and retried later), not raised.
     def run_next_job(self, worker_id: str) -> JobRecord | None:
-        claimed = self.jobs.claim(worker_id)
+        with worker_scope():
+            claimed = self.jobs.claim(worker_id)
         if claimed is None:
             return None
-        try:
-            self._run_job(claimed, worker_id)
-        except Exception:
-            pass  # _run_job logged it and recorded it on the job
+        with tenant_scope(claimed.tenant_id):
+            try:
+                self._run_job(claimed, worker_id)
+            except Exception:
+                pass  # _run_job logged it and recorded it on the job
         return claimed
 
     # Runs a claimed job and records the outcome on it. Returns (empty pages, stage seconds)
@@ -279,22 +445,27 @@ class RagService:
     # page citations, or abstains. One trace record is written per question.
     # history holds the chat's earlier questions, oldest first; a follow-up is rewritten into
     # a standalone question before retrieval (follow_up_rewriting).
+    @_as_caller
     def ask(
         self,
+        access: AccessContext,
         question: str,
         document_ids: list[str] | None = None,
         history: list[str] | None = None,
     ) -> Answer:
-        answer, _retrieved, _stage_seconds = self.ask_with_details(question, document_ids, history)
+        answer, _retrieved, _stage_seconds = self.ask_with_details(
+            access, question, document_ids, history
+        )
         return answer
 
-    # Answers a question inside one of the user's conversations, or a new one when
+    # Answers a question inside one of the caller's conversations, or a new one when
     # conversation_id is None, and stores the question and answer. The conversation's earlier
     # questions are the follow-up history. Nothing is stored for a rejected question. Also
     # returns the seconds each stage took, for the "How this was answered" panel.
+    @_as_caller
     def chat(
         self,
-        user_id: str,
+        access: AccessContext,
         question: str,
         conversation_id: str | None = None,
         document_ids: list[str] | None = None,
@@ -302,23 +473,27 @@ class RagService:
         conversation = None
         history = []
         if conversation_id is not None:
-            conversation = self.conversations.get(conversation_id, user_id)
+            conversation = self.conversations.get(conversation_id, access)
             if conversation is None:
                 raise ConversationNotFoundError(f"no conversation with id {conversation_id}")
             history = self.conversations.earlier_questions(conversation_id)
         asked_at = utc_now()
-        answer, _retrieved, stage_seconds = self.ask_with_details(question, document_ids, history)
+        answer, _retrieved, stage_seconds = self.ask_with_details(
+            access, question, document_ids, history
+        )
         answered_at = utc_now()
         cleaned = self._clean_question(question)
         if conversation is None:
-            conversation = self.conversations.create(user_id, cleaned, asked_at)
-        self.conversations.add_exchange(conversation.id, cleaned, answer, asked_at, answered_at)
+            conversation = self.conversations.create(access, cleaned, asked_at)
+        self.conversations.add_exchange(conversation, cleaned, answer, asked_at, answered_at)
         return conversation, answer, stage_seconds
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.
+    @_as_caller
     def ask_with_details(
         self,
+        access: AccessContext,
         question: str,
         document_ids: list[str] | None = None,
         history: list[str] | None = None,
@@ -331,13 +506,16 @@ class RagService:
             asked = question
             if history:
                 question = self._standalone(question, history, stage_seconds)
-            retrieved, retrieve_seconds = self.retrieve(question, document_ids)
+            scope = self._search_scope(access, document_ids)
+            retrieved, retrieve_seconds = self._retrieve_in(scope, question)
             stage_seconds.update(retrieve_seconds)
 
             context = retrieved
             if self.settings.context_expansion == "neighbors":
                 started = time.perf_counter()
-                context = expand_with_neighbors(retrieved, self.vector_index.get_chunks)
+                context = expand_with_neighbors(
+                    retrieved, lambda chunk_ids: self.vector_index.get_chunks(chunk_ids, scope)
+                )
                 stage_seconds["expand_context"] = time.perf_counter() - started
 
             started = time.perf_counter()
@@ -347,6 +525,7 @@ class RagService:
             answer = _with_trace_id(answer, trace_id)
             self.traces.write(
                 _trace_record(
+                    access,
                     trace_id,
                     question,
                     question != asked,
@@ -376,19 +555,38 @@ class RagService:
     # users keep one meaning. That is why bm25 also embeds the question. With a reranker,
     # rerank_candidates chunks are found first and the reranker picks the best of them.
     # history (earlier questions) makes a follow-up standalone first; query_transform may
-    # search a rewritten query or several phrasings (fused with RRF).
+    # search a rewritten query or several phrasings (fused with RRF). Only documents the
+    # caller may read are searched, and only those in document_ids when given.
+    @_as_caller
     def retrieve(
         self,
+        access: AccessContext,
         question: str,
         document_ids: list[str] | None = None,
         history: list[str] | None = None,
+    ) -> tuple[list[RetrievedChunk], dict[str, float]]:
+        stage_seconds = {}
+        if history:
+            question = self._standalone(question, history, stage_seconds)
+        scope = self._search_scope(access, document_ids)
+        retrieved, retrieve_seconds = self._retrieve_in(scope, question)
+        stage_seconds.update(retrieve_seconds)
+        return retrieved, stage_seconds
+
+    # The search scope of one question: the caller's tenant and the ready documents they may
+    # read (only those in document_ids when given), chosen in SQL before any search.
+    def _search_scope(self, access: AccessContext, document_ids: list[str] | None) -> SearchScope:
+        readable = self.registry.readable_document_ids(access, document_ids)
+        return SearchScope(tenant_id=access.tenant_id, document_ids=readable)
+
+    # retrieve's work inside a resolved scope; every result is checked against the scope.
+    def _retrieve_in(
+        self, scope: SearchScope, question: str
     ) -> tuple[list[RetrievedChunk], dict[str, float]]:
         settings = self.settings
         reranking = self.rerank is not None
         keep = settings.rerank_candidates if reranking else settings.retrieval_top_k
         stage_seconds = {}
-        if history:
-            question = self._standalone(question, history, stage_seconds)
         started = time.perf_counter()
         query_vector = self.embed_query(question)
         _add_seconds(stage_seconds, "embed_query", started)
@@ -397,21 +595,22 @@ class RagService:
         only_the_question = len(searches) == 1 and searches[0][0] == question
         if settings.retrieval_strategy == "vector" and only_the_question:
             started = time.perf_counter()
-            retrieved = self.vector_index.search(query_vector, keep, document_ids)
+            retrieved = self.vector_index.search(query_vector, keep, scope)
             _add_seconds(stage_seconds, "vector_search", started)
         else:
             rankings = []
             for text, vector in searches:
-                rankings.append(self._ranking(text, vector, document_ids, keep, stage_seconds))
+                rankings.append(self._ranking(text, vector, scope, keep, stage_seconds))
             if len(rankings) == 1:
                 ranked = rankings[0]
             else:
                 id_lists = [[chunk_id for chunk_id, _score in ranking] for ranking in rankings]
                 ranked = reciprocal_rank_fusion(id_lists, settings.rrf_k)
-            retrieved = self._lookup(query_vector, ranked[:keep], stage_seconds)
+            retrieved = self._lookup(query_vector, ranked[:keep], scope, stage_seconds)
 
         if reranking:
             retrieved = self._reranked(question, retrieved, stage_seconds)
+        _check_scope(retrieved, scope)
         return retrieved[: settings.retrieval_top_k], stage_seconds
 
     # Rewrites a follow-up into a standalone question from the last few earlier questions,
@@ -455,29 +654,27 @@ class RagService:
         return searches
 
     # The chunk ids one search finds with the configured strategy, best first, with scores.
-    def _ranking(self, text, vector, document_ids, keep, stage_seconds):
+    def _ranking(self, text, vector, scope, keep, stage_seconds):
         if self.settings.retrieval_strategy == "vector":
             started = time.perf_counter()
-            found = self.vector_index.search(vector, keep, document_ids)
+            found = self.vector_index.search(vector, keep, scope)
             _add_seconds(stage_seconds, "vector_search", started)
             return [(chunk.chunk_id, chunk.similarity) for chunk in found]
-        return self._fused_ranking(text, vector, document_ids, stage_seconds)
+        return self._fused_ranking(text, vector, scope, stage_seconds)
 
     # The chunk ids of a keyword or hybrid search, best first, with their scores.
-    def _fused_ranking(self, question, query_vector, document_ids, stage_seconds):
+    def _fused_ranking(self, question, query_vector, scope, stage_seconds):
         settings = self.settings
         started = time.perf_counter()
         keyword_scored = self.vector_index.keyword_search(
-            question, settings.fusion_candidates, document_ids
+            question, settings.fusion_candidates, scope
         )
         _add_seconds(stage_seconds, "keyword_search", started)
         if settings.retrieval_strategy == "bm25":
             return keyword_scored
 
         started = time.perf_counter()
-        vector_found = self.vector_index.search(
-            query_vector, settings.fusion_candidates, document_ids
-        )
+        vector_found = self.vector_index.search(query_vector, settings.fusion_candidates, scope)
         _add_seconds(stage_seconds, "vector_search", started)
         vector_scored = []
         for chunk in vector_found:
@@ -490,11 +687,11 @@ class RagService:
 
     # One more lookup gives the chosen chunks their text, metadata and cosine similarity,
     # then they are put back in the given order.
-    def _lookup(self, query_vector, ranked, stage_seconds) -> list[RetrievedChunk]:
+    def _lookup(self, query_vector, ranked, scope, stage_seconds) -> list[RetrievedChunk]:
         started = time.perf_counter()
         top_ids = [chunk_id for chunk_id, _score in ranked]
         found_by_id = {}
-        for chunk in self.vector_index.search(query_vector, len(top_ids), chunk_ids=top_ids):
+        for chunk in self.vector_index.search(query_vector, len(top_ids), scope, top_ids):
             found_by_id[chunk.chunk_id] = chunk
         retrieved = []
         for chunk_id in top_ids:
@@ -529,6 +726,18 @@ class RagService:
         return cleaned
 
 
+# The post-filter: every chunk a search returned must belong to a document in scope. One that
+# doesn't is a bug in a chunk index; it is logged by id and the request fails.
+def _check_scope(chunks: list[RetrievedChunk], scope: SearchScope) -> None:
+    for chunk in chunks:
+        if chunk.document_id not in scope.document_ids:
+            logger.error(
+                "a search returned a chunk outside the caller's scope",
+                extra={"fields": {"chunk_id": chunk.chunk_id, "tenant_id": scope.tenant_id}},
+            )
+            raise AccessViolationError(f"chunk {chunk.chunk_id} is outside the search scope")
+
+
 # Adds the seconds since started to a stage, so a stage run several times (multi-query)
 # reports its total.
 def _add_seconds(stage_seconds: dict[str, float], stage: str, started: float) -> None:
@@ -543,7 +752,15 @@ def _with_trace_id(answer: Answer, trace_id: str) -> Answer:
 # The trace record of one question: ids, scores, timings, tokens and cost. It never holds
 # the question or document text: the question is kept only as a hash and a length.
 def _trace_record(
-    trace_id, question, question_rewritten, document_ids, retrieved, answer, stage_seconds, settings
+    access,
+    trace_id,
+    question,
+    question_rewritten,
+    document_ids,
+    retrieved,
+    answer,
+    stage_seconds,
+    settings,
 ):
     retrieved_entries = []
     for chunk in retrieved:
@@ -553,6 +770,8 @@ def _trace_record(
     return {
         "trace_id": trace_id,
         "time": datetime.now(UTC).isoformat(),
+        "tenant_id": access.tenant_id,
+        "user_id": access.user_id,
         "question_sha256": hashlib.sha256(question.encode()).hexdigest(),
         "question_length": len(question),
         "document_filter": document_ids,
@@ -583,7 +802,8 @@ def build_service(settings: Settings) -> RagService:
     data_dir.mkdir(parents=True, exist_ok=True)
     engine = create_db_engine(resolve_database_url(settings.database_url, data_dir))
     prepare_database(engine)
-    imported = import_old_registry(engine, data_dir / "registry.sqlite3")
+    with tenant_scope(DEFAULT_TENANT_ID):  # the old registry had only the default tenant
+        imported = import_old_registry(engine, data_dir / "registry.sqlite3")
     if imported:
         logger.info("imported documents from the old registry", extra={"documents": imported})
     usage_ledger = UsageLedger(data_dir / "usage.sqlite3")

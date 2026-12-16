@@ -190,7 +190,7 @@ def test_errors_have_one_shape_with_the_request_id(client, tmp_path):
     assert error["code"] == "invalid_file"
     assert error["request_id"] == "test-request-0001"
     assert response.headers["X-Request-ID"] == "test-request-0001"
-    assert client.get("/jobs/nope").json()["error"]["code"] == "http_error"
+    assert client.get("/jobs/nope").json()["error"]["code"] == "not_found"
 
 
 # A request id that doesn't look like one is replaced, so it can't inject text into logs.

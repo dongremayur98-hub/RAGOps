@@ -30,6 +30,8 @@ from sqlalchemy import text
 from ragops.api.accounts import SelfChangeError
 from ragops.api.accounts import router as accounts_router
 from ragops.api.schemas import (
+    AclEntryIo,
+    AclIn,
     ChatIn,
     ChatOut,
     ConversationDetailOut,
@@ -44,20 +46,22 @@ from ragops.api.schemas import (
 from ragops.api.security import (
     EditorAccess,
     NotAuthenticatedError,
-    PermissionDeniedError,
     ViewerAccess,
 )
+from ragops.auth.access import PermissionDeniedError
 from ragops.auth.passwords import WeakPasswordError
 from ragops.config import Settings
 from ragops.db.conversations import ConversationNotFoundError
 from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
+from ragops.db.jobs import JobNotFoundError
 from ragops.db.users import DuplicateNameError, UserNotFoundError
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
+from ragops.models import AclEntry
 from ragops.presentation import retrieval_details
 from ragops.providers.gemini import UsageLimitError
-from ragops.service import InvalidQuestionError, RagService, build_service
+from ragops.service import InvalidAclError, InvalidQuestionError, RagService, build_service
 from ragops.worker import start_worker_thread
 
 logger = logging.getLogger(__name__)
@@ -74,6 +78,8 @@ _USER_ERRORS = (
     (InvalidQuestionError, 400, "invalid_question"),
     (DocumentNotFoundError, 404, "not_found"),
     (ConversationNotFoundError, 404, "not_found"),
+    (JobNotFoundError, 404, "not_found"),
+    (InvalidAclError, 400, "invalid_request"),
     (UserNotFoundError, 404, "not_found"),
     (PermissionDeniedError, 403, "forbidden"),
     (DuplicateNameError, 409, "conflict"),
@@ -226,7 +232,7 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         max_bytes = service.settings.max_upload_mb * 1024 * 1024
         with tempfile.TemporaryDirectory() as folder:
             path = _save_upload(file, max_bytes, Path(folder))
-            submission = service.submit(path, filename, document_id=document_id)
+            submission = service.submit(access, path, filename, document_id=document_id)
         return UploadOut(
             document=DocumentOut.model_validate(submission.record),
             created=submission.created,
@@ -235,41 +241,48 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
 
     @app.get("/documents", response_model=list[DocumentOut])
     def list_documents(access: ViewerAccess):
-        return [DocumentOut.model_validate(record) for record in service.list_documents()]
+        records = service.list_documents(access)
+        return [DocumentOut.model_validate(record) for record in records]
 
-    # One document; a deleted one is gone as far as the API is concerned.
+    # One document the caller may read; a deleted or unshared one does not exist for them.
     @app.get("/documents/{document_id}", response_model=DocumentOut)
     def get_document(document_id: str, access: ViewerAccess):
-        record = service.registry.get(document_id)
-        if record is None or record.deleted_at is not None:
-            raise DocumentNotFoundError("That document does not exist.")
-        return DocumentOut.model_validate(record)
+        return DocumentOut.model_validate(service.get_document(access, document_id))
 
     # Hides the document at once; the returned job removes it.
     @app.delete("/documents/{document_id}", status_code=202, response_model=JobOut)
     def delete_document(document_id: str, access: EditorAccess):
-        record = service.registry.get(document_id)
-        if record is None or record.deleted_at is not None:
-            raise DocumentNotFoundError("That document does not exist.")
-        return JobOut.model_validate(service.request_delete(document_id))
+        return JobOut.model_validate(service.request_delete(access, document_id))
 
     @app.get("/documents/{document_id}/jobs", response_model=list[JobOut])
     def document_jobs(document_id: str, access: ViewerAccess):
-        return [JobOut.model_validate(job) for job in service.jobs.for_document(document_id)]
+        jobs = service.document_jobs(access, document_id)
+        return [JobOut.model_validate(job) for job in jobs]
+
+    # Who the document is shared with (M5.3), for those who may change it.
+    @app.get("/documents/{document_id}/acl", response_model=list[AclEntryIo])
+    def get_acl(document_id: str, access: EditorAccess):
+        return [AclEntryIo.model_validate(entry) for entry in service.get_acl(access, document_id)]
+
+    # Replaces who the document is shared with; the next question already uses it.
+    @app.put("/documents/{document_id}/acl", response_model=list[AclEntryIo])
+    def set_acl(document_id: str, body: AclIn, access: EditorAccess):
+        entries = []
+        for entry in body.entries:
+            entries.append(AclEntry(entry.principal_type, entry.principal_id, entry.permission))
+        saved = service.set_acl(access, document_id, entries)
+        return [AclEntryIo.model_validate(entry) for entry in saved]
 
     @app.get("/jobs/{job_id}", response_model=JobOut)
     def get_job(job_id: str, access: ViewerAccess):
-        job = service.jobs.get(job_id)
-        if job is None:
-            raise HTTPException(status_code=404, detail="That job does not exist.")
-        return JobOut.model_validate(job)
+        return JobOut.model_validate(service.get_job(access, job_id))
 
     # Answers a question, in a new conversation or a given one, and stores both. The answer
     # comes with the passages it was based on and how it was answered, as the UI shows them.
     @app.post("/chat", response_model=ChatOut)
     def chat(body: ChatIn, access: ViewerAccess):
         conversation, answer, stage_seconds = service.chat(
-            access.user_id, body.question, body.conversation_id, body.document_ids
+            access, body.question, body.conversation_id, body.document_ids
         )
         sources = []
         for position, chunk in enumerate(answer.sources):
@@ -304,15 +317,14 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
 
     @app.get("/conversations", response_model=list[ConversationOut])
     def list_conversations(access: ViewerAccess):
-        conversations = service.conversations.list_for_user(access.user_id)
+        conversations = service.list_conversations(access)
         return [ConversationOut.model_validate(conversation) for conversation in conversations]
 
+    # A conversation with its messages; answers citing documents the caller can no longer
+    # read are hidden.
     @app.get("/conversations/{conversation_id}", response_model=ConversationDetailOut)
     def get_conversation(conversation_id: str, access: ViewerAccess):
-        conversation = service.conversations.get(conversation_id, access.user_id)
-        if conversation is None:
-            raise ConversationNotFoundError("That conversation does not exist.")
-        messages = service.conversations.messages(conversation_id)
+        conversation, messages = service.conversation_detail(access, conversation_id)
         return ConversationDetailOut(
             conversation=ConversationOut.model_validate(conversation),
             messages=[MessageOut.model_validate(message) for message in messages],

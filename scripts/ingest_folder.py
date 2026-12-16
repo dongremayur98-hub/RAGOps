@@ -12,6 +12,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.providers.gemini import EMBEDDING_CALL_KIND, UsageLimitError
 from ragops.service import build_service
@@ -48,7 +49,7 @@ def main() -> int:
     for position, pdf_path in enumerate(pdf_paths, start=1):
         label = f"[{position}/{len(pdf_paths)}] {pdf_path.relative_to(folder)}"
         try:
-            result = service.ingest(pdf_path, pdf_path.name)
+            result = service.ingest(operator_access(), pdf_path, pdf_path.name)
         except UsageLimitError as error:
             print(f"{label}: FAILED  {error}")
             print("Stopping: a daily limit is reached, so every remaining file would fail.")

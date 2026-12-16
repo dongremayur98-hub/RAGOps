@@ -12,6 +12,7 @@ from sqlalchemy.orm import Session
 
 from ragops.auth.passwords import hash_password, verify_password
 from ragops.db.tables import ROLES, Group, Tenant, User, UserGroup, iso_utc, utc_now
+from ragops.db.tenancy import tenant_scope
 from ragops.models import GroupRecord, UserRecord
 
 
@@ -76,7 +77,7 @@ class UserRepository:
             updated_at=now,
         )
         try:
-            with Session(self.engine) as session, session.begin():
+            with tenant_scope(tenant_id), Session(self.engine) as session, session.begin():
                 session.add(user)
                 session.flush()
                 return _user_record(user, [])
@@ -85,7 +86,7 @@ class UserRepository:
 
     # The user, if it exists in this tenant.
     def get(self, tenant_id: str, user_id: str) -> UserRecord | None:
-        with Session(self.engine) as session:
+        with tenant_scope(tenant_id), Session(self.engine) as session:
             user = session.scalar(
                 select(User).where(User.id == user_id, User.tenant_id == tenant_id)
             )
@@ -95,7 +96,7 @@ class UserRepository:
 
     # Every user of the tenant, by email.
     def list_users(self, tenant_id: str) -> list[UserRecord]:
-        with Session(self.engine) as session:
+        with tenant_scope(tenant_id), Session(self.engine) as session:
             users = session.scalars(
                 select(User).where(User.tenant_id == tenant_id).order_by(User.email)
             ).all()
@@ -104,7 +105,7 @@ class UserRepository:
     # The active user with this email and password, or None. A wrong email, a wrong password
     # and an inactive user all give None and take about the same time.
     def authenticate(self, tenant_id: str, email: str, password: str) -> UserRecord | None:
-        with Session(self.engine) as session:
+        with tenant_scope(tenant_id), Session(self.engine) as session:
             user = session.scalar(
                 select(User).where(
                     User.tenant_id == tenant_id, User.email == normalize_email(email)
@@ -121,7 +122,7 @@ class UserRepository:
     ) -> UserRecord:
         if role is not None and role not in ROLES:
             raise ValueError(f"role must be one of {', '.join(ROLES)}")
-        with Session(self.engine) as session, session.begin():
+        with tenant_scope(tenant_id), Session(self.engine) as session, session.begin():
             user = session.scalar(
                 select(User).where(User.id == user_id, User.tenant_id == tenant_id)
             )
@@ -139,7 +140,7 @@ class UserRepository:
     def create_group(self, tenant_id: str, name: str) -> GroupRecord:
         group = Group(id=str(uuid.uuid4()), tenant_id=tenant_id, name=name.strip())
         try:
-            with Session(self.engine) as session, session.begin():
+            with tenant_scope(tenant_id), Session(self.engine) as session, session.begin():
                 session.add(group)
                 session.flush()
                 return GroupRecord(id=group.id, tenant_id=tenant_id, name=group.name, member_ids=[])
@@ -148,7 +149,7 @@ class UserRepository:
 
     # Every group of the tenant, by name, with its members.
     def list_groups(self, tenant_id: str) -> list[GroupRecord]:
-        with Session(self.engine) as session:
+        with tenant_scope(tenant_id), Session(self.engine) as session:
             groups = session.scalars(
                 select(Group).where(Group.tenant_id == tenant_id).order_by(Group.name)
             ).all()
@@ -169,7 +170,7 @@ class UserRepository:
 
     # Adds a user to a group; both must be in this tenant. Adding twice changes nothing.
     def add_member(self, tenant_id: str, group_id: str, user_id: str) -> None:
-        with Session(self.engine) as session, session.begin():
+        with tenant_scope(tenant_id), Session(self.engine) as session, session.begin():
             self._check_in_tenant(session, tenant_id, group_id, user_id)
             existing = session.get(UserGroup, (user_id, group_id))
             if existing is None:
@@ -177,7 +178,7 @@ class UserRepository:
 
     # Removes a user from a group; removing a non-member changes nothing.
     def remove_member(self, tenant_id: str, group_id: str, user_id: str) -> None:
-        with Session(self.engine) as session, session.begin():
+        with tenant_scope(tenant_id), Session(self.engine) as session, session.begin():
             self._check_in_tenant(session, tenant_id, group_id, user_id)
             session.execute(
                 delete(UserGroup).where(

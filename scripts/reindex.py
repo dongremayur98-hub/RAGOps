@@ -19,7 +19,9 @@ import argparse
 import sys
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
+from ragops.db.tenancy import tenant_scope
 from ragops.evaluation.runner import load_config, resolve_settings
 from ragops.ingestion.pipeline import file_suffix, make_chunks, read_clean_pages
 from ragops.providers.gemini import UsageLimitError, document_text_for_embedding
@@ -29,13 +31,20 @@ from ragops.storage.embedding_cache import EmbeddingCache
 
 # Indexes every ready document into the service's collection, or with dry_run only counts.
 # Returns the totals; stops at the first UsageLimitError and says so in "stopped_by".
+# shortcut: covers the operator's (default) tenant only; loop over tenants once there are more.
 def reindex(
     service: RagService, embedding_cache: EmbeddingCache | None = None, dry_run: bool = False
 ) -> dict:
+    operator = operator_access()
+    with tenant_scope(operator.tenant_id):
+        return _reindex(service, operator, embedding_cache, dry_run)
+
+
+def _reindex(service, operator, embedding_cache, dry_run) -> dict:
     settings = service.settings
     totals = {"documents": 0, "already_indexed": 0, "chunks": 0, "uncached_texts": 0}
     totals["stopped_by"] = None
-    for listed in service.list_documents():
+    for listed in service.list_documents(operator):
         if listed.current_version_id is None:
             continue  # no ready version yet
         record = service.registry.get_version(listed.current_version_id)
@@ -61,7 +70,7 @@ def reindex(
             totals["stopped_by"] = f"{record.filename}: {type(error).__name__}: {error}"
             break
         service.vector_index.delete_version(record.id, record.version_id)
-        service.vector_index.upsert(chunks, vectors)
+        service.vector_index.upsert(chunks, vectors, tenant_id=record.tenant_id)
         print(f"indexed {record.filename}: {len(chunks)} chunks")
     return totals
 

@@ -103,6 +103,8 @@ class DocumentRecord:
     version_no: int  # 1 for the first upload, then 2, 3, ... for new versions
     current_version_id: str | None  # the ready version retrieval uses; None until one is ready
     deleted_at: str | None  # set by a delete: hidden at once, purged by a job
+    tenant_id: str = ""
+    owner_user_id: str | None = None  # who uploaded it; None for documents from before logins
 
 
 @dataclass(frozen=True)
@@ -120,6 +122,26 @@ class JobRecord:
     run_after: str  # ISO 8601 time in UTC; a retry waits until then
     created_at: str
     updated_at: str
+    tenant_id: str = ""  # a worker runs the job inside this tenant's scope
+
+
+@dataclass(frozen=True)
+class SearchScope:
+    """What one retrieval may search (M5.3): a tenant, and the documents of that tenant the
+    caller may read, resolved from their AccessContext before the search. Every chunk index
+    search takes one, so no search runs without an authorization filter."""
+
+    tenant_id: str
+    document_ids: frozenset[str]
+
+
+@dataclass(frozen=True)
+class AclEntry:
+    """One grant on a document: a user, a group or the tenant may read or write it."""
+
+    principal_type: str  # "user", "group" or "tenant"
+    principal_id: str  # a user id, a group id, or the tenant id
+    permission: str  # "read" or "write"
 
 
 @dataclass(frozen=True)
@@ -155,6 +177,7 @@ class ConversationRecord:
     title: str
     created_at: str  # ISO 8601 time in UTC
     updated_at: str
+    tenant_id: str = ""
 
 
 @dataclass(frozen=True)

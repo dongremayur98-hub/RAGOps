@@ -8,13 +8,16 @@ import pytest
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from ragops.auth.access import operator_access
 from ragops.db.documents import DocumentRepository
-from ragops.db.tables import Document, utc_now
-from ragops.models import Chunk, ValidatedFile, version_id_of
+from ragops.db.tables import DEFAULT_TENANT_ID, Document, utc_now
+from ragops.models import Chunk, SearchScope, ValidatedFile, version_id_of
 from ragops.storage.pg_vector_index import PgVectorIndex, or_query
 from ragops.storage.vector_index import VectorIndex
 
 COLLECTION = "chunks__test__768__sentence-512-64"
+OPERATOR = operator_access()
+OTHER_TENANT_ID = "00000000-0000-4000-8000-0000000000ff"
 READY_DETAILS = {
     "title": "Policy",
     "chunk_count": 3,
@@ -66,10 +69,17 @@ def between(first, second):
     return vector
 
 
+# A search scope of the default tenant over these documents.
+def scope(*document_ids):
+    return SearchScope(DEFAULT_TENANT_ID, frozenset(document_ids))
+
+
 # Registers a document (ready unless told otherwise) and returns its id.
 def add_document(store, sha_letter, ready=True):
     record, _ = store.documents.create_or_get(
-        f"{sha_letter}.pdf", ValidatedFile(sha256=sha_letter * 64, size_bytes=10, page_count=3)
+        f"{sha_letter}.pdf",
+        ValidatedFile(sha256=sha_letter * 64, size_bytes=10, page_count=3),
+        OPERATOR,
     )
     if ready:
         for status in ("parsing", "chunking", "embedding", "indexing"):
@@ -94,9 +104,9 @@ def make_chunk(document_id, number, text):
 def test_search_finds_the_nearest_first(store):
     document_id = add_document(store, "a")
     chunks = [make_chunk(document_id, n, f"text {n}") for n in range(3)]
-    store.index.upsert(chunks, [axis(0), axis(1), between(0, 1)])
+    store.index.upsert(chunks, [axis(0), axis(1), between(0, 1)], tenant_id=DEFAULT_TENANT_ID)
 
-    found = store.index.search(axis(0), top_k=3)
+    found = store.index.search(axis(0), 3, scope(document_id))
 
     assert [chunk.chunk_index for chunk in found] == [0, 2, 1]
     assert found[0].similarity == pytest.approx(1.0, abs=1e-5)
@@ -112,26 +122,33 @@ def test_search_filters_by_document_and_chunk(store):
     store.index.upsert(
         [make_chunk(first, 0, "one"), make_chunk(second, 0, "two"), make_chunk(second, 1, "x")],
         [axis(0), axis(1), axis(2)],
+        tenant_id=DEFAULT_TENANT_ID,
     )
 
-    only_second = store.index.search(axis(0), top_k=5, document_ids=[second])
+    only_second = store.index.search(axis(0), 5, scope(second))
     assert {chunk.document_id for chunk in only_second} == {second}
-    assert store.index.search(axis(0), top_k=5, document_ids=[]) == []
+    assert store.index.search(axis(0), 5, scope()) == []
 
-    chosen = store.index.search(axis(0), top_k=5, chunk_ids=[f"{second}:1:0"])
+    both = scope(first, second)
+    chosen = store.index.search(axis(0), 5, both, chunk_ids=[f"{second}:1:0"])
     assert [chunk.chunk_id for chunk in chosen] == [f"{second}:1:0"]
-    assert store.index.search(axis(0), top_k=5, chunk_ids=[]) == []
+    assert store.index.search(axis(0), 5, both, chunk_ids=[]) == []
 
 
 def test_upsert_replaces_a_chunk_with_the_same_id(store):
     document_id = add_document(store, "a")
-    store.index.upsert([make_chunk(document_id, 0, "old text")], [axis(0)])
+    store.index.upsert(
+        [make_chunk(document_id, 0, "old text")], [axis(0)], tenant_id=DEFAULT_TENANT_ID
+    )
 
-    store.index.upsert([make_chunk(document_id, 0, "new text")], [axis(1)])
+    store.index.upsert(
+        [make_chunk(document_id, 0, "new text")], [axis(1)], tenant_id=DEFAULT_TENANT_ID
+    )
 
     assert store.index.count() == 1
-    assert store.index.get_chunks([f"{document_id}:1:0"])[0].text == "new text"
-    assert store.index.search(axis(1), top_k=1)[0].similarity == pytest.approx(1.0, abs=1e-5)
+    assert store.index.get_chunks([f"{document_id}:1:0"], scope(document_id))[0].text == "new text"
+    found = store.index.search(axis(1), 1, scope(document_id))
+    assert found[0].similarity == pytest.approx(1.0, abs=1e-5)
 
 
 def test_count_and_delete_one_document(store):
@@ -140,6 +157,7 @@ def test_count_and_delete_one_document(store):
     store.index.upsert(
         [make_chunk(first, 0, "one"), make_chunk(first, 1, "two"), make_chunk(second, 0, "x")],
         [axis(0), axis(1), axis(2)],
+        tenant_id=DEFAULT_TENANT_ID,
     )
     assert store.index.count() == 3
     assert store.index.count(first) == 2
@@ -156,12 +174,13 @@ def test_get_chunks_and_all_chunks(store):
     store.index.upsert(
         [make_chunk(document_id, 0, "one"), make_chunk(document_id, 1, "two")],
         [axis(0), axis(1)],
+        tenant_id=DEFAULT_TENANT_ID,
     )
 
-    found = store.index.get_chunks([f"{document_id}:1:1", "missing:1:0"])
+    found = store.index.get_chunks([f"{document_id}:1:1", "missing:1:0"], scope(document_id))
 
     assert [chunk.text for chunk in found] == ["two"]
-    assert store.index.get_chunks([]) == []
+    assert store.index.get_chunks([], scope(document_id)) == []
     assert {chunk.chunk_index for chunk in store.index.all_chunks()} == {0, 1}
 
 
@@ -180,7 +199,11 @@ def test_count_and_delete_one_version(store):
         chunk_index=0,
         text="new text",
     )
-    store.index.upsert([make_chunk(document_id, 0, "old text"), new_chunk], [axis(0), axis(1)])
+    store.index.upsert(
+        [make_chunk(document_id, 0, "old text"), new_chunk],
+        [axis(0), axis(1)],
+        tenant_id=DEFAULT_TENANT_ID,
+    )
 
     assert store.index.count(document_id, document_id) == 1
     assert store.index.count(document_id, new_version.version_id) == 1
@@ -203,32 +226,58 @@ def test_keyword_search_finds_exact_terms(store):
             make_chunk(second, 0, "Sick leave needs a medical certificate."),
         ],
         [axis(0), axis(1), axis(2)],
+        tenant_id=DEFAULT_TENANT_ID,
     )
 
-    found = store.index.keyword_search("How do I fill in Form W-4?", top_k=5)
+    both = scope(first, second)
+    found = store.index.keyword_search("How do I fill in Form W-4?", 5, both)
     assert found[0][0] == f"{first}:1:0"
     assert f"{first}:1:1" not in [chunk_id for chunk_id, _score in found]
 
-    leave = store.index.keyword_search("leave", top_k=5)
+    leave = store.index.keyword_search("leave", 5, both)
     assert {chunk_id for chunk_id, _score in leave} == {f"{first}:1:1", f"{second}:1:0"}
     assert all(score > 0 for _chunk_id, score in leave)
 
-    only_second = store.index.keyword_search("leave", top_k=5, document_ids=[second])
+    only_second = store.index.keyword_search("leave", 5, scope(second))
     assert [chunk_id for chunk_id, _score in only_second] == [f"{second}:1:0"]
-    assert store.index.keyword_search("leave", top_k=5, document_ids=[]) == []
-    assert store.index.keyword_search("?!", top_k=5) == []
+    assert store.index.keyword_search("leave", 5, scope()) == []
+    assert store.index.keyword_search("?!", 5, both) == []
+
+
+# Every search stays inside its scope, however similar a chunk outside it is (M5.3). With
+# pgvector the scope's tenant must match the chunk's too.
+def test_searches_stay_inside_the_scope(store):
+    mine = add_document(store, "a")
+    theirs = add_document(store, "b")
+    store.index.upsert(
+        [make_chunk(mine, 0, "leave policy"), make_chunk(theirs, 0, "leave policy")],
+        [axis(1), axis(0)],
+        tenant_id=DEFAULT_TENANT_ID,
+    )
+    only_mine = scope(mine)
+
+    assert [chunk.document_id for chunk in store.index.search(axis(0), 5, only_mine)] == [mine]
+    keyword_ids = [chunk_id for chunk_id, _ in store.index.keyword_search("leave", 5, only_mine)]
+    assert keyword_ids == [f"{mine}:1:0"]
+    assert store.index.get_chunks([f"{theirs}:1:0"], only_mine) == []
+    assert store.index.search(axis(0), 5, only_mine, chunk_ids=[f"{theirs}:1:0"]) == []
+    if store.kind == "pgvector":
+        elsewhere = SearchScope(OTHER_TENANT_ID, frozenset({mine, theirs}))
+        assert store.index.search(axis(0), 5, elsewhere) == []
+        assert store.index.keyword_search("leave", 5, elsewhere) == []
+        assert store.index.get_chunks([f"{mine}:1:0"], elsewhere) == []
 
 
 # Each setup has its own collection; one never sees another's chunks.
 def test_collections_are_separate(store):
     document_id = add_document(store, "a")
-    store.index.upsert([make_chunk(document_id, 0, "one")], [axis(0)])
+    store.index.upsert([make_chunk(document_id, 0, "one")], [axis(0)], tenant_id=DEFAULT_TENANT_ID)
 
     other = store.make_index("chunks__test__768__other")
 
     assert other.count() == 0
-    assert other.search(axis(0), top_k=5) == []
-    assert other.keyword_search("one", top_k=5) == []
+    assert other.search(axis(0), 5, scope(document_id)) == []
+    assert other.keyword_search("one", 5, scope(document_id)) == []
 
 
 # pgvector checks in each query that a chunk belongs to a document's current version and
@@ -241,19 +290,21 @@ def test_pgvector_searches_only_current_versions_of_live_documents(store):
     store.index.upsert(
         [make_chunk(ready, 0, "leave policy"), make_chunk(unfinished, 0, "leave policy draft")],
         [axis(0), axis(0)],
+        tenant_id=DEFAULT_TENANT_ID,
     )
 
     assert store.index.count() == 2  # count sees every stored chunk
-    assert [chunk.document_id for chunk in store.index.search(axis(0), top_k=5)] == [ready]
-    keyword_ids = [chunk_id for chunk_id, _ in store.index.keyword_search("leave", top_k=5)]
+    both = scope(ready, unfinished)
+    assert [chunk.document_id for chunk in store.index.search(axis(0), 5, both)] == [ready]
+    keyword_ids = [chunk_id for chunk_id, _ in store.index.keyword_search("leave", 5, both)]
     assert keyword_ids == [f"{ready}:1:0"]
     assert [chunk.document_id for chunk in store.index.all_chunks()] == [ready]
 
     with Session(store.engine) as session, session.begin():
         session.execute(update(Document).where(Document.id == ready).values(deleted_at=utc_now()))
 
-    assert store.index.search(axis(0), top_k=5) == []
-    assert store.index.get_chunks([f"{ready}:1:0"]) == []
+    assert store.index.search(axis(0), 5, both) == []
+    assert store.index.get_chunks([f"{ready}:1:0"], both) == []
 
 
 # The pgvector index refuses a database or a vector size it can't serve.

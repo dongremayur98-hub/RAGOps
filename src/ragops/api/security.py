@@ -10,7 +10,7 @@ from typing import Annotated
 from fastapi import Depends, Request
 from fastapi.security import OAuth2PasswordBearer
 
-from ragops.auth.access import AccessContext
+from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.auth.tokens import InvalidTokenError, decode_access_token
 
 # auto_error=False: a missing token raises our own error, so it gets our error shape.
@@ -19,10 +19,6 @@ oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/token", auto_error=False)
 
 class NotAuthenticatedError(Exception):
     """No valid login: answered with 401. The message is shown to users."""
-
-
-class PermissionDeniedError(Exception):
-    """Logged in, but the role or permission does not allow this: 403."""
 
 
 # The caller's AccessContext from the bearer token, or NotAuthenticatedError.

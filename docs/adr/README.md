@@ -17,6 +17,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0011](0011-evaluation-configs-in-toml.md) | Evaluation configs in TOML, read with `tomllib` | Accepted |
 | [0012](0012-sqlalchemy-schema-on-sqlite-or-postgres.md) | One SQLAlchemy schema, on SQLite locally or PostgreSQL in production | Accepted |
 | [0013](0013-own-logins-jwt-argon2.md) | RAGOps keeps its own logins: Argon2 passwords and short-lived HS256 tokens | Accepted |
+| [0014](0014-authorization-prefilter-and-row-level-security.md) | Authorization: a scope resolved in SQL before every search, and Row-Level Security underneath | Accepted |
 
 ## Template
 

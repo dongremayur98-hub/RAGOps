@@ -28,6 +28,11 @@ class AccessContext:
         return ROLES.index(self.role) >= ROLES.index(minimum)
 
 
+class PermissionDeniedError(Exception):
+    """Logged in, but the role or the document's permissions do not allow this (403). The
+    message is shown to users."""
+
+
 # The access of scripts and local tools on the server: an admin of the default tenant.
 def operator_access() -> AccessContext:
     return AccessContext(tenant_id=DEFAULT_TENANT_ID, user_id=OPERATOR_USER_ID, role="admin")

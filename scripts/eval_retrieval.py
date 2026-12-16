@@ -15,6 +15,7 @@ import argparse
 import sys
 from pathlib import Path
 
+from ragops.auth.access import operator_access
 from ragops.config import Settings
 from ragops.evaluation.golden import GoldenItem, load_golden_items
 from ragops.evaluation.retrieval_metrics import averages, item_metrics, latency_percentiles
@@ -29,7 +30,7 @@ def evaluate_items(service: RagService, items: list[GoldenItem]) -> list[dict]:
     indexed = indexed_filenames(service)
     rows = []
     for item in items:
-        retrieved, stage_seconds = service.retrieve(item.question)
+        retrieved, stage_seconds = service.retrieve(operator_access(), item.question)
         stage_seconds["total"] = sum(stage_seconds.values())
         evidence_indexed = True
         for evidence in item.evidence:

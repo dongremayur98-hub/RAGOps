@@ -6,6 +6,7 @@ import sqlite3
 import pytest
 from sqlalchemy.orm import Session
 
+from ragops.auth.access import operator_access
 from ragops.db.documents import (
     STATUSES,
     DocumentNotFoundError,
@@ -16,6 +17,8 @@ from ragops.db.documents import (
 from ragops.db.engine import create_db_engine, prepare_database
 from ragops.db.tables import Document
 from ragops.models import ValidatedFile
+
+OPERATOR = operator_access()
 
 STAGES_BEFORE_READY = ["parsing", "chunking", "embedding", "indexing"]
 READY_DETAILS = {
@@ -58,7 +61,7 @@ def move_to(registry, document_id, target_status):
 
 # A new upload starts as "uploaded", with only the facts known at upload time filled in.
 def test_create_returns_an_uploaded_record(registry):
-    record, created = registry.create_or_get("leave.pdf", make_validated())
+    record, created = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
 
     assert created is True
     assert record.status == "uploaded"
@@ -74,15 +77,15 @@ def test_create_returns_an_uploaded_record(registry):
 
 # The same file uploaded again gives back the existing row, even while the first is mid-ingest.
 def test_same_file_twice_gives_the_same_row(registry):
-    first, _ = registry.create_or_get("leave.pdf", make_validated())
+    first, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
     registry.update_status(first.id, "parsing")
 
-    second, created = registry.create_or_get("copy-of-leave.pdf", make_validated())
+    second, created = registry.create_or_get("copy-of-leave.pdf", make_validated(), OPERATOR)
 
     assert created is False
     assert second.id == first.id
     assert second.status == "parsing"
-    assert len(registry.list_documents()) == 1
+    assert len(registry.list_documents(OPERATOR)) == 1
 
 
 # Looking up an id that was never created returns None instead of raising.
@@ -92,17 +95,17 @@ def test_get_unknown_id_returns_none(registry):
 
 # The document list shows the most recent upload first.
 def test_list_is_newest_first(registry):
-    older, _ = registry.create_or_get("older.pdf", make_validated("a" * 64))
-    newer, _ = registry.create_or_get("newer.pdf", make_validated("b" * 64))
+    older, _ = registry.create_or_get("older.pdf", make_validated("a" * 64), OPERATOR)
+    newer, _ = registry.create_or_get("newer.pdf", make_validated("b" * 64), OPERATOR)
 
-    listed_ids = [record.id for record in registry.list_documents()]
+    listed_ids = [record.id for record in registry.list_documents(OPERATOR)]
 
     assert listed_ids == [newer.id, older.id]
 
 
 # The normal path: every stage in order, then ready with the ingestion details stored.
 def test_full_walk_to_ready_records_details(registry):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
 
     move_to(registry, record.id, "ready")
 
@@ -115,7 +118,7 @@ def test_full_walk_to_ready_records_details(registry):
 
 # Becoming ready makes the version the one retrieval uses, in the same transaction.
 def test_ready_switches_the_current_version(registry, database_engine):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
     with Session(database_engine) as session:
         assert session.get(Document, record.id).current_version_id is None
 
@@ -127,13 +130,13 @@ def test_ready_switches_the_current_version(registry, database_engine):
 
 # Skipping stages or going backwards is refused.
 def test_invalid_transitions_raise(registry):
-    skipping, _ = registry.create_or_get("a.pdf", make_validated("a" * 64))
+    skipping, _ = registry.create_or_get("a.pdf", make_validated("a" * 64), OPERATOR)
     with pytest.raises(InvalidStatusTransitionError):
         registry.update_status(skipping.id, "ready")
     with pytest.raises(InvalidStatusTransitionError):
         registry.mark_ready(skipping.id, **READY_DETAILS)
 
-    finished, _ = registry.create_or_get("b.pdf", make_validated("b" * 64))
+    finished, _ = registry.create_or_get("b.pdf", make_validated("b" * 64), OPERATOR)
     move_to(registry, finished.id, "ready")
     with pytest.raises(InvalidStatusTransitionError):
         registry.update_status(finished.id, "parsing")
@@ -141,7 +144,7 @@ def test_invalid_transitions_raise(registry):
 
 # A status that does not exist is a programming error, reported as such.
 def test_unknown_status_raises(registry):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
 
     with pytest.raises(ValueError, match="unknown status"):
         registry.update_status(record.id, "done")
@@ -155,7 +158,7 @@ def test_update_unknown_document_raises_not_found(registry):
 
 # A failure must say why; retrying (failed -> parsing) clears the old message.
 def test_failed_needs_a_message_and_retry_clears_it(registry):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
 
     with pytest.raises(ValueError, match="error_message"):
         registry.update_status(record.id, "failed")
@@ -169,7 +172,7 @@ def test_failed_needs_a_message_and_retry_clears_it(registry):
 # The rows are the last thing removed, after the chunks and the file, so they can only be
 # deleted once the document is marked "deleting". Deleting twice is safe.
 def test_delete_requires_deleting_status_and_is_safe_to_repeat(registry):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
 
     with pytest.raises(InvalidStatusTransitionError):
         registry.delete(record.id)
@@ -183,7 +186,7 @@ def test_delete_requires_deleting_status_and_is_safe_to_repeat(registry):
 # Any document can be deleted, even one stuck mid-ingest after a crash.
 @pytest.mark.parametrize("status", STATUSES)
 def test_any_status_can_move_to_deleting(registry, status):
-    record, _ = registry.create_or_get("leave.pdf", make_validated())
+    record, _ = registry.create_or_get("leave.pdf", make_validated(), OPERATOR)
     move_to(registry, record.id, status)
 
     registry.update_status(record.id, "deleting")
@@ -196,7 +199,9 @@ def test_records_survive_a_new_engine_on_the_same_file(tmp_path):
     url = f"sqlite:///{tmp_path / 'ragops.sqlite3'}"
     first_engine = create_db_engine(url)
     prepare_database(first_engine)
-    record, _ = DocumentRepository(first_engine).create_or_get("leave.pdf", make_validated())
+    record, _ = DocumentRepository(first_engine).create_or_get(
+        "leave.pdf", make_validated(), OPERATOR
+    )
     first_engine.dispose()
 
     reopened = create_db_engine(url)
@@ -266,7 +271,10 @@ def test_import_copies_the_old_registry_once(database_engine, tmp_path):
     failed = registry.get("22222222-2222-4222-8222-222222222222")
     assert failed.status == "failed"
     assert failed.error_message == "quota"
-    assert [record.filename for record in registry.list_documents()] == ["big.pdf", "leave.pdf"]
+    assert [record.filename for record in registry.list_documents(OPERATOR)] == [
+        "big.pdf",
+        "leave.pdf",
+    ]
     with Session(database_engine) as session:
         assert session.get(Document, ready.id).current_version_id == ready.id
         assert session.get(Document, failed.id).current_version_id is None
@@ -283,7 +291,7 @@ def test_import_without_an_old_file_does_nothing(database_engine, tmp_path):
 # A new upload for an existing document becomes its next version; until that version is
 # ready, the old one stays current.
 def test_add_version_numbers_versions_and_keeps_the_old_one_current(registry):
-    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64), OPERATOR)
     move_to(registry, first.id, "ready")
 
     second, created = registry.add_version(first.id, "leave-2027.pdf", make_validated("b" * 64))
@@ -303,7 +311,7 @@ def test_add_version_numbers_versions_and_keeps_the_old_one_current(registry):
 
 # The same file again, as any document's version, is returned instead of a new version.
 def test_add_version_of_a_known_file_returns_it(registry):
-    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64), OPERATOR)
 
     again, created = registry.add_version(first.id, "copy.pdf", make_validated("a" * 64))
 
@@ -315,7 +323,7 @@ def test_add_version_of_a_known_file_returns_it(registry):
 def test_add_version_needs_a_live_document(registry):
     with pytest.raises(DocumentNotFoundError):
         registry.add_version("no-such-id", "x.pdf", make_validated())
-    record, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    record, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64), OPERATOR)
     registry.soft_delete(record.id)
     with pytest.raises(DocumentNotFoundError):
         registry.add_version(record.id, "x.pdf", make_validated("b" * 64))
@@ -324,7 +332,7 @@ def test_add_version_needs_a_live_document(registry):
 # Once the new version is ready it is current, and the old one is superseded. The old row is
 # removed only after it is marked "deleting"; the current version's row never is.
 def test_ready_new_version_supersedes_the_old_one(registry):
-    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64))
+    first, _ = registry.create_or_get("leave.pdf", make_validated("a" * 64), OPERATOR)
     move_to(registry, first.id, "ready")
     second, _ = registry.add_version(first.id, "leave-2027.pdf", make_validated("b" * 64))
 
@@ -345,13 +353,13 @@ def test_ready_new_version_supersedes_the_old_one(registry):
 
 # A soft delete hides the document from the list at once; get still finds it, marked.
 def test_soft_delete_hides_from_the_list(registry):
-    kept, _ = registry.create_or_get("kept.pdf", make_validated("a" * 64))
-    deleted, _ = registry.create_or_get("gone.pdf", make_validated("b" * 64))
+    kept, _ = registry.create_or_get("kept.pdf", make_validated("a" * 64), OPERATOR)
+    deleted, _ = registry.create_or_get("gone.pdf", make_validated("b" * 64), OPERATOR)
 
     registry.soft_delete(deleted.id)
     registry.soft_delete(deleted.id)  # twice is fine
 
-    assert [record.id for record in registry.list_documents()] == [kept.id]
+    assert [record.id for record in registry.list_documents(OPERATOR)] == [kept.id]
     assert registry.get(deleted.id).deleted_at is not None
     with pytest.raises(DocumentNotFoundError):
         registry.soft_delete("no-such-id")

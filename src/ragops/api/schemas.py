@@ -26,8 +26,23 @@ class DocumentOut(Record):
     version_id: str
     version_no: int
     current_version_id: str | None  # the ready version answers come from
+    owner_user_id: str | None  # who uploaded it; None for documents from before logins
     created_at: str
     updated_at: str
+
+
+class AclEntryIo(Record):
+    """One grant: a user, a group or the whole tenant may read or write the document."""
+
+    principal_type: Literal["user", "group", "tenant"]
+    principal_id: str = Field(min_length=1, max_length=36)
+    permission: Literal["read", "write"]
+
+
+class AclIn(BaseModel):
+    """The document's complete list of grants; it replaces the old list."""
+
+    entries: list[AclEntryIo] = Field(max_length=200)
 
 
 class JobOut(Record):

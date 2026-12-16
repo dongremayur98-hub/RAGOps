@@ -2,7 +2,8 @@
 
 Ids are UUIDs stored as 36-character text, so they read the same in SQLite and PostgreSQL and
 match the ids already used in file paths and chunk ids. Times are timezone-aware UTC.
-Every table carries tenant_id; Phase 5 adds Row-Level Security on it.
+Every table but tenants carries tenant_id; on PostgreSQL, Row-Level Security filters every
+query by it (migration 0005, db/tenancy.py).
 
 A document has versions. The first version's id is the document's id, so chunk ids
 ("{version id}:{page}:{n}") of a first version read "{document id}:{page}:{n}" as before.
@@ -47,6 +48,10 @@ CHUNK_VECTOR_DIMENSIONS = 768
 # Roles, weakest first: a viewer reads and asks, an editor also uploads and changes the
 # documents it may write, an admin also manages users, groups and sharing (M5.2).
 ROLES = ("viewer", "editor", "admin")
+# Who a document is shared with (M5.3): one user, one group (department), or the whole tenant.
+PRINCIPAL_TYPES = ("user", "group", "tenant")
+# "write" also allows reading; changing a document needs the editor role as well.
+PERMISSIONS = ("read", "write")
 JOB_KINDS = ("ingest", "purge")
 JOB_STATUSES = ("queued", "running", "succeeded", "failed")
 
@@ -139,6 +144,9 @@ class Document(Base):
     id: Mapped[str] = mapped_column(String(36), primary_key=True)
     tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
     title: Mapped[str | None] = mapped_column(String(500))
+    # The user who uploaded it (M5.3): they may read and change it. NULL for documents from
+    # before logins (scripts and the old registry), which only the tenant's admins can see.
+    owner_user_id: Mapped[str | None] = mapped_column(String(36))
     # The ready version retrieval uses; NULL until the first version is ready. No foreign key:
     # versions point at documents, and a cycle would complicate inserts and deletes.
     current_version_id: Mapped[str | None] = mapped_column(String(36))
@@ -149,6 +157,30 @@ class Document(Base):
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
 
     __table_args__ = (Index("documents_by_tenant", "tenant_id", "created_at"),)
+
+
+class DocumentAcl(Base):
+    """One grant: this user, group or tenant may read (or write) this document (M5.3).
+
+    The owner and the tenant's admins need no row. Retrieval searches only the documents the
+    caller's grants (their user id, their groups, their tenant) or ownership allow.
+    """
+
+    __tablename__ = "document_acl"
+
+    document_id: Mapped[str] = mapped_column(
+        String(36), ForeignKey("documents.id", ondelete="CASCADE"), primary_key=True
+    )
+    principal_type: Mapped[str] = mapped_column(String(10), primary_key=True)
+    principal_id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    permission: Mapped[str] = mapped_column(String(10), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+
+    __table_args__ = (
+        CheckConstraint(_one_of("principal_type", PRINCIPAL_TYPES), name="acl_principal_known"),
+        CheckConstraint(_one_of("permission", PERMISSIONS), name="acl_permission_known"),
+        Index("acl_by_principal", "tenant_id", "principal_type", "principal_id"),
+    )
 
 
 class DocumentVersion(Base):

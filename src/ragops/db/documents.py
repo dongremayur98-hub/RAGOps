@@ -13,6 +13,12 @@ the same transaction, and the old version is removed afterwards.
 
 A delete is soft first: deleted_at hides the document from lists and retrieval at once, then a
 purge job removes its chunks, files and rows.
+
+Who may see a document (M5.3): its owner (the uploader), the tenant's admins, and the users,
+groups and tenants it is granted to (document_acl). list_documents, readable_document_ids and
+permission take the caller's AccessContext and filter in SQL. The other methods take ids the
+system already holds (a job's version, a document the service checked) and do not filter by
+tenant; on PostgreSQL, Row-Level Security limits them to the scope's tenant anyway.
 """
 
 import sqlite3
@@ -20,19 +26,21 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from sqlalchemy import Engine, delete, func, select, update
+from sqlalchemy import Engine, and_, delete, exists, func, or_, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from ragops.auth.access import AccessContext
 from ragops.db.tables import (
     DEFAULT_TENANT_ID,
     VERSION_STATUSES,
     Document,
+    DocumentAcl,
     DocumentVersion,
     iso_utc,
     utc_now,
 )
-from ragops.models import DocumentRecord, ValidatedFile
+from ragops.models import AclEntry, DocumentRecord, ValidatedFile
 
 STATUSES = VERSION_STATUSES
 
@@ -87,7 +95,40 @@ def _record(document: Document, version: DocumentVersion) -> DocumentRecord:
         version_no=version.version_no,
         current_version_id=document.current_version_id,
         deleted_at=_iso_or_none(document.deleted_at),
+        tenant_id=document.tenant_id,
+        owner_user_id=document.owner_user_id,
     )
+
+
+# A where-clause for the documents this caller may read (permissions ("read", "write")) or
+# write (("write",)): an admin every document of their tenant; anyone else the documents
+# they own and those granted to them, to one of their groups or to their whole tenant.
+def _allowed(access: AccessContext, permissions: tuple[str, ...]):
+    in_tenant = Document.tenant_id == access.tenant_id
+    if access.has_role("admin"):
+        return in_tenant
+    principals = [
+        and_(DocumentAcl.principal_type == "user", DocumentAcl.principal_id == access.user_id),
+        and_(DocumentAcl.principal_type == "tenant", DocumentAcl.principal_id == access.tenant_id),
+    ]
+    if access.group_ids:
+        principals.append(
+            and_(
+                DocumentAcl.principal_type == "group",
+                DocumentAcl.principal_id.in_(sorted(access.group_ids)),
+            )
+        )
+    granted = exists().where(
+        DocumentAcl.document_id == Document.id,
+        DocumentAcl.tenant_id == access.tenant_id,
+        DocumentAcl.permission.in_(permissions),
+        or_(*principals),
+    )
+    return and_(in_tenant, or_(Document.owner_user_id == access.user_id, granted))
+
+
+READ = ("read", "write")
+WRITE = ("write",)
 
 
 # Documents joined with every one of their versions, for the rows the where-clause selects.
@@ -95,7 +136,7 @@ def _documents_with_versions(*where):
     return (
         select(Document, DocumentVersion)
         .join(DocumentVersion, DocumentVersion.document_id == Document.id)
-        .where(Document.tenant_id == DEFAULT_TENANT_ID, *where)
+        .where(*where)
     )
 
 
@@ -117,7 +158,7 @@ def _documents_with_latest_version(*where):
             (DocumentVersion.document_id == Document.id)
             & (DocumentVersion.version_no == newest.c.version_no),
         )
-        .where(Document.tenant_id == DEFAULT_TENANT_ID, *where)
+        .where(*where)
     )
 
 
@@ -128,18 +169,24 @@ class DocumentRepository:
     def __init__(self, engine: Engine):
         self.engine = engine
 
-    # Registers a validated upload, or returns the existing record if this exact file
-    # (same sha256) was uploaded before. created tells the caller which one happened.
-    # The unique (tenant, sha256) constraint decides a race: the second insert fails and
-    # reads the first one's row.
-    def create_or_get(self, filename: str, validated: ValidatedFile) -> tuple[DocumentRecord, bool]:
+    # Registers a validated upload in the owner's tenant, owned by them, or returns the
+    # existing record if this exact file (same sha256) was uploaded to the tenant before.
+    # created tells the caller which one happened. The unique (tenant, sha256) constraint
+    # decides a race: the second insert fails and reads the first one's row.
+    def create_or_get(
+        self, filename: str, validated: ValidatedFile, owner: AccessContext
+    ) -> tuple[DocumentRecord, bool]:
         document_id = str(uuid.uuid4())
         now = utc_now()
         try:
             with Session(self.engine) as session, session.begin():
                 session.add(
                     Document(
-                        id=document_id, tenant_id=DEFAULT_TENANT_ID, created_at=now, updated_at=now
+                        id=document_id,
+                        tenant_id=owner.tenant_id,
+                        owner_user_id=owner.user_id,
+                        created_at=now,
+                        updated_at=now,
                     )
                 )
                 session.flush()  # the document row must exist before its version points at it
@@ -147,7 +194,7 @@ class DocumentRepository:
                     DocumentVersion(
                         id=document_id,
                         document_id=document_id,
-                        tenant_id=DEFAULT_TENANT_ID,
+                        tenant_id=owner.tenant_id,
                         version_no=1,
                         filename=filename,
                         sha256=validated.sha256,
@@ -163,7 +210,7 @@ class DocumentRepository:
         except IntegrityError as error:
             created = False
             insert_error = error
-        return self._by_sha256(validated.sha256, insert_error), created
+        return self._by_sha256(owner.tenant_id, validated.sha256, insert_error), created
 
     # Registers an upload as the next version of an existing document. The same file already
     # stored (as this or any document's version) is returned instead, with created False.
@@ -172,11 +219,13 @@ class DocumentRepository:
     ) -> tuple[DocumentRecord, bool]:
         version_id = str(uuid.uuid4())
         now = utc_now()
+        tenant_id = None
         try:
             with Session(self.engine) as session, session.begin():
                 document = session.get(Document, document_id)
                 if document is None or document.deleted_at is not None:
                     raise DocumentNotFoundError(f"no document with id {document_id}")
+                tenant_id = document.tenant_id
                 newest = session.scalar(
                     select(func.max(DocumentVersion.version_no)).where(
                         DocumentVersion.document_id == document_id
@@ -186,7 +235,7 @@ class DocumentRepository:
                     DocumentVersion(
                         id=version_id,
                         document_id=document_id,
-                        tenant_id=DEFAULT_TENANT_ID,
+                        tenant_id=tenant_id,
                         version_no=(newest or 0) + 1,
                         filename=filename,
                         sha256=validated.sha256,
@@ -202,14 +251,18 @@ class DocumentRepository:
         except IntegrityError as error:
             created = False
             insert_error = error
-        return self._by_sha256(validated.sha256, insert_error), created
+        return self._by_sha256(tenant_id, validated.sha256, insert_error), created
 
-    # The document and version holding this file. insert_error is raised when there is none:
-    # an insert failed for another reason than a duplicate file.
-    def _by_sha256(self, sha256: str, insert_error: Exception | None) -> DocumentRecord:
+    # The tenant's document and version holding this file. insert_error is raised when there
+    # is none: an insert failed for another reason than a duplicate file.
+    def _by_sha256(
+        self, tenant_id: str, sha256: str, insert_error: Exception | None
+    ) -> DocumentRecord:
         with Session(self.engine) as session:
             row = session.execute(
-                _documents_with_versions(DocumentVersion.sha256 == sha256)
+                _documents_with_versions(
+                    DocumentVersion.sha256 == sha256, DocumentVersion.tenant_id == tenant_id
+                )
             ).first()
         if row is None:
             raise insert_error or DocumentNotFoundError(f"no version holds file {sha256}")
@@ -294,18 +347,97 @@ class DocumentRepository:
                 return None
             return _record(row.Document, row.DocumentVersion)
 
-    # Returns every document not being deleted, the most recent upload first.
-    def list_documents(self) -> list[DocumentRecord]:
+    # The documents this caller may read and that are not being deleted, the most recent
+    # upload first, each with its newest version (ready or not).
+    def list_documents(self, access: AccessContext) -> list[DocumentRecord]:
         with Session(self.engine) as session:
             rows = session.execute(
-                _documents_with_latest_version(Document.deleted_at.is_(None)).order_by(
-                    Document.created_at.desc(), Document.id.desc()
-                )
+                _documents_with_latest_version(
+                    Document.deleted_at.is_(None), _allowed(access, READ)
+                ).order_by(Document.created_at.desc(), Document.id.desc())
             ).all()
             records = []
             for row in rows:
                 records.append(_record(row.Document, row.DocumentVersion))
             return records
+
+    # The ids of the documents retrieval may search for this caller: readable, ready (they
+    # have a current version) and not being deleted; only those in requested, when given.
+    # shortcut: the ids go to the chunk index as one list, fine for thousands of documents
+    # per user; past that, join the grants inside the pgvector query instead.
+    def readable_document_ids(
+        self, access: AccessContext, requested: list[str] | None = None
+    ) -> frozenset[str]:
+        query = select(Document.id).where(
+            _allowed(access, READ),
+            Document.deleted_at.is_(None),
+            Document.current_version_id.is_not(None),
+        )
+        if requested is not None:
+            query = query.where(Document.id.in_(list(requested)))
+        with Session(self.engine) as session:
+            return frozenset(session.scalars(query).all())
+
+    # What this caller may do with a document: "write", "read", or None when they may not
+    # see it at all (another tenant's, not shared with them, unknown, or deleted unless
+    # include_deleted). Changing a document also needs the editor role, which the caller checks.
+    def permission(
+        self, access: AccessContext, document_id: str, include_deleted: bool = False
+    ) -> str | None:
+        visible = [Document.id == document_id]
+        if not include_deleted:
+            visible.append(Document.deleted_at.is_(None))
+        with Session(self.engine) as session:
+            if session.scalar(select(Document.id).where(*visible, _allowed(access, READ))) is None:
+                return None
+            writable = session.scalar(select(Document.id).where(*visible, _allowed(access, WRITE)))
+        return "read" if writable is None else "write"
+
+    # A document's grants, in a stable order. The owner and the admins need none.
+    def acl(self, document_id: str) -> list[AclEntry]:
+        with Session(self.engine) as session:
+            rows = session.scalars(
+                select(DocumentAcl)
+                .where(DocumentAcl.document_id == document_id)
+                .order_by(
+                    DocumentAcl.principal_type, DocumentAcl.principal_id, DocumentAcl.permission
+                )
+            ).all()
+            return [AclEntry(row.principal_type, row.principal_id, row.permission) for row in rows]
+
+    # Replaces a document's grants with these, in one transaction.
+    def replace_acl(self, document_id: str, entries: list[AclEntry]) -> None:
+        with Session(self.engine) as session, session.begin():
+            document = session.get(Document, document_id)
+            if document is None or document.deleted_at is not None:
+                raise DocumentNotFoundError(f"no document with id {document_id}")
+            session.execute(delete(DocumentAcl).where(DocumentAcl.document_id == document_id))
+            for entry in set(entries):
+                session.add(
+                    DocumentAcl(
+                        document_id=document_id,
+                        tenant_id=document.tenant_id,
+                        principal_type=entry.principal_type,
+                        principal_id=entry.principal_id,
+                        permission=entry.permission,
+                    )
+                )
+
+    # Adds one grant, unless the document already has it.
+    def grant(self, document_id: str, entry: AclEntry) -> None:
+        with Session(self.engine) as session, session.begin():
+            document = session.get(Document, document_id)
+            if document is None:
+                raise DocumentNotFoundError(f"no document with id {document_id}")
+            session.merge(
+                DocumentAcl(
+                    document_id=document_id,
+                    tenant_id=document.tenant_id,
+                    principal_type=entry.principal_type,
+                    principal_id=entry.principal_id,
+                    permission=entry.permission,
+                )
+            )
 
     # Moves a version to a new status, if its current status allows it. "failed" needs an
     # error_message saying why; every other status clears the old message.
