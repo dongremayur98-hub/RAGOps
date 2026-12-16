@@ -1,0 +1,11 @@
+# M7.2: routing on the dev split. Simple questions keep the single-pass pipeline, so this
+# run must not regress against baseline-judged.toml.
+name = "agent-auto-dev"
+description = "Dev split with agent_mode auto: complex questions to the agent, the rest single-pass."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "judged"
+
+[settings]
+retrieval_strategy = "vector"
+agent_mode = "auto"

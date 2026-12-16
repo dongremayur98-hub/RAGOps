@@ -22,6 +22,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0016](0016-multimodal-assets-and-vision-ocr.md) | Document assets, chunk kinds, and Gemini vision for scanned pages | Accepted |
 | [0017](0017-tables-as-assets-and-markdown-chunks.md) | Tables as assets and Markdown chunks, in a collection of their own | Accepted |
 | [0018](0018-figures-described-by-vision.md) | Figures found by PyMuPDF, described by Gemini vision, optionally shown to the answer model; table detection in a child process | Accepted |
+| [0019](0019-agent-for-complex-questions.md) | A LangGraph agent for comparison and multi-hop questions, behind a keyword router; off by default | Accepted |
 
 ## Template
 

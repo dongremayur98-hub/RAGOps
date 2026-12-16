@@ -36,6 +36,7 @@ PATHS = {
     "multi_query": {"query_transform": "multi_query"},
     "neighbors": {"context_expansion": "neighbors"},
     "rerank": {},
+    "agent": {"agent_mode": "always", "agent_max_rewrites": 2},
 }
 
 

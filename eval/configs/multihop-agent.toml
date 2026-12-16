@@ -1,0 +1,13 @@
+# M7.2: the agent on the multi-hop and comparison subset; compare with multihop-single-pass:
+#   uv run python scripts/compare_runs.py <single-pass run> <agent run>
+# Per item: one decompose call, one query embedding per search (at most agent_max_tool_calls),
+# one grade call per sub-question with a good passage, one answer call and two judge calls.
+name = "multihop-agent"
+description = "Multi-hop and comparison subset: the LangGraph agent on every question."
+dataset = "eval/datasets/golden_multihop_v1.jsonl"
+split = "all"
+mode = "judged"
+
+[settings]
+retrieval_strategy = "vector"
+agent_mode = "always"

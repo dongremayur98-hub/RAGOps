@@ -166,7 +166,8 @@ class FakeLLM:
 
     Set .answer to change what it returns, or .error_to_raise to make it fail. Query
     rewrites (M3.4) return .rewrite (empty by default, which means "keep the question") and
-    .alternatives.
+    .alternatives. The agent (P7) gets .alternatives as its sub-questions (none means "the
+    question itself") and grades that ask to search .rewrite next.
     """
 
     def __init__(self):
@@ -183,6 +184,7 @@ class FakeLLM:
         self.error_to_raise = None
 
     def generate_json(self, prompt, schema, *, system_instruction, images=None):
+        from ragops.agents.nodes import EvidenceGrade, SubQuestions
         from ragops.providers.gemini import GenerationResult
         from ragops.retrieval.query_transform import AlternativeQueries, RewrittenQuestion
 
@@ -195,6 +197,10 @@ class FakeLLM:
             value = RewrittenQuestion(question=self.rewrite)
         elif schema is AlternativeQueries:
             value = AlternativeQueries(queries=list(self.alternatives))
+        elif schema is SubQuestions:
+            value = SubQuestions(questions=list(self.alternatives))
+        elif schema is EvidenceGrade:
+            value = EvidenceGrade(answered=not self.rewrite, next_query=self.rewrite)
         return GenerationResult(value=value, input_tokens=100, output_tokens=20, cost_usd=0.0001)
 
 
