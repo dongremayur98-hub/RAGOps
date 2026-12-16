@@ -304,6 +304,26 @@ class AnswerFeedback(Base):
     __table_args__ = (CheckConstraint("rating IN (-1, 1)", name="feedback_rating_known"),)
 
 
+class PendingClarification(Base):
+    """A paused agent run waiting for the user's reply (M7.3 part 2, migration 0009).
+
+    It holds no question text: the question is in the checkpoint (which holds no document
+    text either). thread_id is the key of that checkpoint; it is random and only this row's
+    owner can learn it, because the checkpoint tables have no tenant_id of their own.
+    """
+
+    __tablename__ = "pending_clarifications"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True)
+    tenant_id: Mapped[str] = mapped_column(String(36), ForeignKey("tenants.id"))
+    user_id: Mapped[str] = mapped_column(String(36))
+    conversation_id: Mapped[str | None] = mapped_column(String(36))  # None: a new conversation
+    document_ids: Mapped[list | None] = mapped_column(JSON)  # the documents the question named
+    thread_id: Mapped[str] = mapped_column(String(36), unique=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utc_now)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
 class MessageCitation(Base):
     __tablename__ = "message_citations"
 

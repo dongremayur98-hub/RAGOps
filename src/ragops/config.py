@@ -114,6 +114,10 @@ class Settings(BaseSettings):
     agent_max_cost_usd: float = Field(default=0.10, gt=0)
     agent_timeout_seconds: float = Field(default=90, gt=0)
     agent_recursion_limit: int = Field(default=25, ge=5, le=100)
+    # The agent may pause once to ask the user a clarifying question (M7.3 part 2, ADR-0028).
+    # Off until a run shows it helps. A paused run waits clarification_ttl_minutes.
+    agent_clarification: bool = False
+    clarification_ttl_minutes: int = Field(default=30, ge=1, le=1440)
     # Abstention gate: if the best chunk's cosine similarity is below this, the system says
     # it doesn't know without calling the LLM. Calibrated on golden_v0 in M1.4; P2 recalibrates.
     min_similarity_to_answer: float = Field(default=0.55, ge=0, le=1)

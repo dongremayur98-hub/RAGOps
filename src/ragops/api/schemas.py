@@ -127,7 +127,20 @@ class AssetOut(Record):
     produced_by: str
 
 
+class ClarificationIn(BaseModel):
+    reply: str
+
+
+class ClarificationOut(BaseModel):
+    """The agent needs one thing from the user before it answers (ADR-0028)."""
+
+    status: Literal["needs_clarification"] = "needs_clarification"
+    clarification_id: str
+    question: str
+
+
 class ChatOut(BaseModel):
+    status: Literal["answered"] = "answered"
     conversation_id: str
     answer_found: bool
     abstain_reason: str | None

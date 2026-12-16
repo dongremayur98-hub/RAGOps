@@ -19,7 +19,7 @@ import logging
 
 import streamlit as st
 
-from ragops.api.schemas import ChatOut
+from ragops.api.schemas import ChatOut, ClarificationOut
 from ragops.api_client import ApiError, ClientSettings, RagOpsClient
 from ragops.logging_setup import configure_logging
 from ragops.presentation import (
@@ -225,21 +225,43 @@ def main() -> None:
     # The API keeps the conversation; its earlier questions turn a follow-up ("and for
     # part-time staff?") into a standalone question before retrieval (M3.4).
     history = st.session_state.setdefault("history", [])
-    question = st.chat_input("Ask a question about your documents")
+    # The agent may ask one question before answering; the next input is the reply to it.
+    waiting = st.session_state.get("clarification")
+    prompt = (
+        "Your reply to the question below" if waiting else "Ask a question about your documents"
+    )
+    question = st.chat_input(prompt)
     error_message = None
     if question is not None:
         try:
-            answer = client.chat(question, st.session_state.get("conversation_id"))
-            st.session_state["conversation_id"] = answer.conversation_id
-            history.append((question, answer))
+            if waiting:
+                answer = client.answer_clarification(waiting["id"], question)
+                st.session_state.pop("clarification")
+                question = waiting["question"]
+            else:
+                answer = client.chat(question, st.session_state.get("conversation_id"))
+            if isinstance(answer, ClarificationOut):
+                st.session_state["clarification"] = {
+                    "id": answer.clarification_id,
+                    "question": question,
+                    "ask": answer.question,
+                }
+            else:
+                st.session_state["conversation_id"] = answer.conversation_id
+                history.append((question, answer))
         except Exception as error:
             logger.error("ask failed: %s", type(error).__name__)
+            if waiting and getattr(error, "status", None) == 404:  # the pause expired
+                st.session_state.pop("clarification", None)
             if session_ended(client, error):
                 st.rerun()
             error_message = friendly_error(error)
 
     for past_question, answer in history:
         show_turn(client, past_question, answer)
+    if "clarification" in st.session_state:
+        with st.chat_message("assistant"):
+            st.text(st.session_state["clarification"]["ask"])  # plain text, like every answer
     if error_message is not None:
         st.error(error_message)
     if "feedback_error" in st.session_state:

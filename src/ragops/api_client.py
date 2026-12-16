@@ -17,6 +17,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 from ragops.api.schemas import (
     AssetOut,
     ChatOut,
+    ClarificationOut,
     ConversationDetailOut,
     ConversationOut,
     DocumentOut,
@@ -31,6 +32,13 @@ from ragops.api.schemas import (
 FINISHED_JOB_STATUSES = ("succeeded", "failed")
 # Answering can take a while: a follow-up rewrite, retrieval and one generation call.
 REQUEST_TIMEOUT_SECONDS = 120.0
+
+
+# The answer, or the agent's question, by the response's status.
+def _chat_result(body: dict) -> ChatOut | ClarificationOut:
+    if body.get("status") == "needs_clarification":
+        return ClarificationOut.model_validate(body)
+    return ChatOut.model_validate(body)
 
 
 class ClientSettings(BaseSettings):
@@ -141,11 +149,16 @@ class RagOpsClient:
         question: str,
         conversation_id: str | None = None,
         document_ids: list[str] | None = None,
-    ) -> ChatOut:
+    ) -> ChatOut | ClarificationOut:
         body = {"question": question, "conversation_id": conversation_id}
         if document_ids is not None:
             body["document_ids"] = document_ids
-        return ChatOut.model_validate(self._request("POST", "/chat", json=body))
+        return _chat_result(self._request("POST", "/chat", json=body))
+
+    # The user's reply to the agent's question; returns the answer.
+    def answer_clarification(self, clarification_id: str, reply: str) -> ChatOut:
+        path = f"/chat/clarifications/{clarification_id}"
+        return ChatOut.model_validate(self._request("POST", path, json={"reply": reply}))
 
     # Thumbs up or down ("up" or "down") on one of this user's answers, by its trace id.
     def rate_answer(self, trace_id: str, rating: str) -> FeedbackOut:

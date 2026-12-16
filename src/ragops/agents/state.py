@@ -11,7 +11,10 @@ from ragops.models import Answer, RetrievedChunk
 
 
 class AgentState(TypedDict, total=False):
-    question: str  # the cleaned question, as asked
+    question: str  # the cleaned question (with the user's clarification added)
+    asked: str  # the question as the user typed it, kept for the stored conversation
+    clarifying_question: str  # what to ask the user ("" when nothing is ambiguous)
+    clarified: bool  # the user has replied once; no second question
     sub_questions: list[str]  # from decompose; at least one
     queries: list[str]  # what to search next for each sub-question (rewritten on retry)
     found: list[list[RetrievedChunk]]  # the latest search results of each sub-question

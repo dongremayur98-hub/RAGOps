@@ -26,20 +26,22 @@ import re
 import time
 import uuid
 from collections.abc import Callable
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
 
 from langgraph.errors import GraphRecursionError
 
 from ragops.agents.budget import AgentBudgetExceededError
-from ragops.agents.graph import build_agent_graph
+from ragops.agents.checkpoint import build_checkpointer
+from ragops.agents.graph import INTERRUPT_KEY, ClarificationRequested, build_agent_graph
 from ragops.agents.router import is_complex
 from ragops.answer_cache import AnswerCache, answer_cache_key, config_fingerprint
 from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError, AssetRepository
 from ragops.db.audit import AuditLog
+from ragops.db.clarifications import ClarificationNotFoundError, ClarificationRepository
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
@@ -138,6 +140,23 @@ def _as_caller(method):
     return run
 
 
+@dataclass(frozen=True)
+class PauseTarget:
+    """Where a paused agent run will be recorded: for whom, in which chat, over which documents."""
+
+    access: AccessContext
+    conversation_id: str | None
+    document_ids: list[str] | None
+
+
+@dataclass(frozen=True)
+class ResumeTarget:
+    """The paused run to continue, and the user's reply."""
+
+    thread_id: str
+    reply: str
+
+
 class RagService:
     """Ingests, lists and deletes documents, and answers questions about them."""
 
@@ -163,8 +182,14 @@ class RagService:
         read_image_json: Callable | None = None,
         score_trace: Callable[[str, str, float], None] | None = None,
         answer_cache: AnswerCache | None = None,
+        clarifications: ClarificationRepository | None = None,
+        checkpointer=None,
     ):
         self.settings = settings
+        # Paused agent runs and where their checkpoints are kept (M7.3 part 2); both None:
+        # the agent never pauses.
+        self.clarifications = clarifications
+        self.checkpointer = checkpointer
         # Answers to first-turn questions asked before (M8.3); off when its size is 0.
         self.answer_cache = answer_cache or AnswerCache(
             settings.answer_cache_entries, settings.answer_cache_ttl_seconds
@@ -617,8 +642,13 @@ class RagService:
                 raise ConversationNotFoundError(f"no conversation with id {conversation_id}")
             history = self.conversations.earlier_questions(conversation_id)
         asked_at = utc_now()
+        self._purge_expired_pauses(access)
         answer, _retrieved, stage_seconds = self.ask_with_details(
-            access, question, document_ids, history
+            access,
+            question,
+            document_ids,
+            history,
+            pause=PauseTarget(access, conversation_id, document_ids),
         )
         answered_at = utc_now()
         cleaned = self._clean_question(question)
@@ -626,6 +656,61 @@ class RagService:
             conversation = self.conversations.create(access, cleaned, asked_at)
         self.conversations.add_exchange(conversation, cleaned, answer, asked_at, answered_at)
         return conversation, answer, stage_seconds
+
+    # Continues a paused agent run with the user's reply and stores the whole exchange (the
+    # question as typed, the answer) in the conversation. The pause is removed whatever the
+    # outcome. Raises ClarificationNotFoundError for an id that isn't this user's live pause.
+    @_as_caller
+    def answer_clarification(
+        self, access: AccessContext, clarification_id: str, reply: str
+    ) -> tuple[ConversationRecord, Answer, dict[str, float]]:
+        if self.clarifications is None or self.checkpointer is None:
+            raise ClarificationNotFoundError("nothing is waiting for a reply")
+        self._purge_expired_pauses(access)
+        record = self.clarifications.get(clarification_id, access, utc_now())
+        if record is None:
+            raise ClarificationNotFoundError("That question is no longer waiting for a reply.")
+        reply = self._clean_question(reply)
+        conversation = None
+        if record.conversation_id is not None:
+            conversation = self.conversations.get(record.conversation_id, access)
+            if conversation is None:
+                raise ConversationNotFoundError("That conversation does not exist.")
+        config = {"configurable": {"thread_id": record.thread_id}}
+        saved = self.checkpointer.get_tuple(config)
+        if saved is None:
+            self.clarifications.remove(clarification_id, access)
+            raise ClarificationNotFoundError("That question is no longer waiting for a reply.")
+        values = saved.checkpoint["channel_values"]
+        asked_at = utc_now()
+        try:
+            answer, _retrieved, stage_seconds = self.ask_with_details(
+                access,
+                values["question"],
+                record.document_ids,
+                None,
+                resume=ResumeTarget(record.thread_id, reply),
+            )
+        finally:
+            self.clarifications.remove(clarification_id, access)
+            self.checkpointer.delete_thread(record.thread_id)
+        answered_at = utc_now()
+        if conversation is None:
+            conversation = self.conversations.create(access, values["asked"], asked_at)
+        self.conversations.add_exchange(
+            conversation, values["asked"], answer, asked_at, answered_at
+        )
+        self._audit(
+            access, "clarification.answered", clarification_id, resource_type="clarification"
+        )
+        return conversation, answer, stage_seconds
+
+    # Removes this tenant's expired pauses and their checkpoints.
+    def _purge_expired_pauses(self, access: AccessContext) -> None:
+        if self.clarifications is None or self.checkpointer is None:
+            return
+        for thread_id in self.clarifications.remove_expired(access, utc_now()):
+            self.checkpointer.delete_thread(thread_id)
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.
@@ -636,6 +721,9 @@ class RagService:
         question: str,
         document_ids: list[str] | None = None,
         history: list[str] | None = None,
+        *,
+        pause: PauseTarget | None = None,
+        resume: ResumeTarget | None = None,
     ) -> tuple[Answer, list[RetrievedChunk], dict[str, float]]:
         question = self._clean_question(question)
         trace_id = uuid.uuid4().hex
@@ -652,7 +740,7 @@ class RagService:
             # answered from memory. A follow-up depends on its conversation, so it never is.
             cache_key = None
             cached = None
-            if self.answer_cache.enabled and not history:
+            if self.answer_cache.enabled and not history and resume is None:
                 cache_key = answer_cache_key(
                     access.tenant_id, versions, question, config_fingerprint(self.settings)
                 )
@@ -665,11 +753,15 @@ class RagService:
                 # Nothing was spent this time, so the answer carries no tokens or cost.
                 answer = replace(cached_answer, input_tokens=0, output_tokens=0, cost_usd=0.0)
                 context = retrieved
-            elif self.settings.agent_mode == "always" or (
-                self.settings.agent_mode == "auto" and is_complex(question)
+            elif (
+                resume is not None
+                or self.settings.agent_mode == "always"
+                or (self.settings.agent_mode == "auto" and is_complex(question))
             ):
                 route = "agent"
-                answer, retrieved = self._agent_answer(scope, question, stage_seconds)
+                answer, retrieved = self._agent_answer(
+                    scope, question, asked, stage_seconds, pause, resume
+                )
                 context = retrieved
             else:
                 retrieved, retrieve_seconds = self._retrieve_in(scope, question)
@@ -735,7 +827,13 @@ class RagService:
     # resolved scope, so the agent can only find what the caller may read. Returns the answer,
     # carrying the whole agent's usage, and every chunk the searches returned, best first.
     def _agent_answer(
-        self, scope: SearchScope, question: str, stage_seconds: dict
+        self,
+        scope: SearchScope,
+        question: str,
+        asked: str,
+        stage_seconds: dict,
+        pause: PauseTarget | None = None,
+        resume: ResumeTarget | None = None,
     ) -> tuple[Answer, list[RetrievedChunk]]:
         settings = self.settings
         load_image = self._load_image()
@@ -749,12 +847,49 @@ class RagService:
         def answer(text, context, generate_json):
             return answer_question(text, context, settings, generate_json, load_image)
 
+        # Pausing needs a place to keep the run (a checkpointer) and a pause record; a resume
+        # always has both. Without them the graph has no checkpointer and never asks.
+        may_pause = pause is not None and settings.agent_clarification
+        checkpointed = (may_pause or resume is not None) and self.checkpointer is not None
+        if checkpointed and self.clarifications is None:
+            checkpointed = False
+        thread_id = resume.thread_id if resume else str(uuid.uuid4())
+        config = {
+            "configurable": {"thread_id": thread_id},
+            "recursion_limit": settings.agent_recursion_limit,
+        }
         started = time.perf_counter()
-        graph = build_agent_graph(settings, search, self.generate_json, answer)
+        graph = build_agent_graph(
+            settings,
+            search,
+            self.generate_json,
+            answer,
+            checkpointer=self.checkpointer if checkpointed else None,
+            clarification=checkpointed,
+        )
+        paused = False
         try:
-            state = graph.invoke(
-                {"question": question}, {"recursion_limit": settings.agent_recursion_limit}
-            )
+            if resume is not None:
+                state = graph.resume(resume.reply, config)
+            else:
+                state = graph.invoke({"question": question, "asked": asked}, config)
+            if INTERRUPT_KEY in state:
+                paused = True
+                record = self.clarifications.create(
+                    pause.access,
+                    thread_id,
+                    pause.conversation_id,
+                    pause.document_ids,
+                    utc_now(),
+                    settings.clarification_ttl_minutes,
+                )
+                self._audit(
+                    pause.access,
+                    "clarification.requested",
+                    record.id,
+                    resource_type="clarification",
+                )
+                raise ClarificationRequested(record.id, state[INTERRUPT_KEY][0].value["question"])
         except GraphRecursionError as error:  # a loop the other bounds missed
             raise AgentBudgetExceededError("steps") from error
         except AgentBudgetExceededError as error:
@@ -762,6 +897,10 @@ class RagService:
             raise
         finally:
             stage_seconds["agent"] = time.perf_counter() - started
+            # A run that didn't pause leaves nothing behind (a resumed one is removed by
+            # answer_clarification, which also removes its pause record).
+            if checkpointed and not paused and resume is None:
+                self.checkpointer.delete_thread(thread_id)
         answer_found = dataclasses.replace(
             state["answer"],
             input_tokens=state["input_tokens"],
@@ -1099,7 +1238,8 @@ def _trace_record(
 def build_service(settings: Settings) -> RagService:
     data_dir = settings.data_dir
     data_dir.mkdir(parents=True, exist_ok=True)
-    engine = create_db_engine(resolve_database_url(settings.database_url, data_dir))
+    database_url = resolve_database_url(settings.database_url, data_dir)
+    engine = create_db_engine(database_url)
     prepare_database(engine)
     with tenant_scope(DEFAULT_TENANT_ID):  # the old registry had only the default tenant
         imported = import_old_registry(engine, data_dir / "registry.sqlite3")
@@ -1126,7 +1266,13 @@ def build_service(settings: Settings) -> RagService:
         ).rerank
     # One exporter (one Langfuse client) both sends traces and scores user feedback.
     exporter = build_exporter(settings)
+    # Where paused agent runs are kept; only when the agent may pause (ADR-0028).
+    checkpointer = None
+    if settings.agent_clarification:
+        checkpointer = build_checkpointer(settings, database_url)
     return RagService(
+        clarifications=ClarificationRepository(engine),
+        checkpointer=checkpointer,
         settings=settings,
         rerank=rerank,
         score_trace=None if exporter is None else exporter.score,

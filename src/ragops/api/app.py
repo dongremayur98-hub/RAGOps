@@ -32,6 +32,7 @@ from fastapi.responses import JSONResponse, Response
 from sqlalchemy import text
 
 from ragops.agents.budget import AgentBudgetExceededError
+from ragops.agents.graph import ClarificationRequested
 from ragops.api.accounts import SelfChangeError
 from ragops.api.accounts import router as accounts_router
 from ragops.api.schemas import (
@@ -40,6 +41,8 @@ from ragops.api.schemas import (
     AssetOut,
     ChatIn,
     ChatOut,
+    ClarificationIn,
+    ClarificationOut,
     ConversationDetailOut,
     ConversationOut,
     DocumentOut,
@@ -60,6 +63,7 @@ from ragops.auth.access import PermissionDeniedError
 from ragops.auth.passwords import WeakPasswordError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError
+from ragops.db.clarifications import ClarificationNotFoundError
 from ragops.db.conversations import AnswerNotFoundError, ConversationNotFoundError
 from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
@@ -91,6 +95,7 @@ _USER_ERRORS = (
     (AssetNotFoundError, 404, "not_found"),
     (ConversationNotFoundError, 404, "not_found"),
     (AnswerNotFoundError, 404, "not_found"),
+    (ClarificationNotFoundError, 404, "not_found"),
     (JobNotFoundError, 404, "not_found"),
     (InvalidAclError, 400, "invalid_request"),
     (UserNotFoundError, 404, "not_found"),
@@ -331,11 +336,8 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     def get_job(job_id: str, access: ViewerAccess):
         return JobOut.model_validate(service.get_job(access, job_id))
 
-    # Answers a question, in a new conversation or a given one, and stores both. The answer
-    # comes with the passages it was based on and how it was answered, as the UI shows them.
-    @app.post("/chat", response_model=ChatOut)
-    def chat(body: ChatIn, access: ViewerAccess):
-        # The user's limit first, so a request it refuses doesn't use up the tenant's.
+    # The user's limit first, so a request it refuses doesn't use up the tenant's.
+    def check_chat_limits(access) -> None:
         limiter.check(
             f"chat:user:{access.tenant_id}:{access.user_id}",
             settings.chat_requests_per_minute_per_user,
@@ -343,9 +345,9 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         limiter.check(
             f"chat:tenant:{access.tenant_id}", settings.chat_requests_per_minute_per_tenant
         )
-        conversation, answer, stage_seconds = service.chat(
-            access, body.question, body.conversation_id, body.document_ids
-        )
+
+    # The answer as the UI shows it: the passages it was based on and how it was answered.
+    def chat_out(conversation, answer, stage_seconds) -> ChatOut:
         sources = []
         for position, chunk in enumerate(answer.sources):
             sources.append(
@@ -373,6 +375,33 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             cost_usd=answer.cost_usd,
             trace_id=answer.trace_id,
         )
+
+    # Answers a question, in a new conversation or a given one, and stores both. The answer
+    # comes with the passages it was based on and how it was answered, as the UI shows them.
+    # With agent_clarification on, the agent may instead ask one question first: the response
+    # then has status "needs_clarification" and POST /chat/clarifications/{id} continues it.
+    @app.post("/chat", response_model=ChatOut | ClarificationOut)
+    def chat(body: ChatIn, access: ViewerAccess):
+        check_chat_limits(access)
+        try:
+            conversation, answer, stage_seconds = service.chat(
+                access, body.question, body.conversation_id, body.document_ids
+            )
+        except ClarificationRequested as pause:
+            return ClarificationOut(
+                clarification_id=pause.clarification_id, question=pause.question
+            )
+        return chat_out(conversation, answer, stage_seconds)
+
+    # The user's reply to the agent's question; returns the answer. Limited like chat; an id
+    # that is not this user's live pause is the same 404 whatever the reason.
+    @app.post("/chat/clarifications/{clarification_id}", response_model=ChatOut)
+    def answer_clarification(clarification_id: str, body: ClarificationIn, access: ViewerAccess):
+        check_chat_limits(access)
+        conversation, answer, stage_seconds = service.answer_clarification(
+            access, clarification_id, body.reply
+        )
+        return chat_out(conversation, answer, stage_seconds)
 
     # A thumbs up or down on one of the caller's own answers, found by the trace_id /chat
     # returned. Rating again replaces the rating. Rate-limited like chat.
