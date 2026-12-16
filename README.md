@@ -73,7 +73,7 @@ Each phase ends with working software, passing tests and measured results. There
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built (M4.1–M4.5); the pgvector parity runs wait for a PostgreSQL server and the whole corpus |
 | 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | Built (the `phase-5` tag waits for the live red-team run): M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness; M5.2 logins and roles; M5.3 document permissions and Row-Level Security; M5.4 audit log, rate limits, secure deletion; M5.5 red-team suite ([docs/red-team.md](docs/red-team.md)) and RBAC golden items |
 | 6. Multimodal | Scanned pages (OCR), tables, figures and charts | In progress (M6.1: document assets and scanned pages read by Gemini vision; M6.2: tables as Markdown chunks with caption and header; M6.3: figures and charts described by Gemini vision, optionally shown to the answer model; M6.4: table, figure and scanned-page citations labelled and shown as thumbnails, ingestion cost per page; all off by default, with golden subsets whose runs wait for the API) |
-| 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
+| 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | In progress (M7.1: a comparison and multi-hop golden subset, 9 items, waiting for the owner's review and the single-pass run) |
 | 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | — |
 
 ## Documentation

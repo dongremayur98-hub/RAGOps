@@ -39,6 +39,8 @@ QuestionType = Literal[
     "table",
     "multi-page",
     "multi-document",
+    "comparison",  # two facts set side by side, often with arithmetic (P7)
+    "multi-hop",  # the first fact says where to look for the second (P7)
     "follow-up",
     "unanswerable",
     "ambiguous",
@@ -94,6 +96,8 @@ class GoldenItem(BaseModel):
             distinct_files.add(evidence.file)
         if self.type == "follow-up" and not self.history:
             raise ValueError(f"{self.id}: 'follow-up' items need the earlier questions (history)")
+        if self.type in ("comparison", "multi-hop") and len(self.evidence) < 2:
+            raise ValueError(f"{self.id}: '{self.type}' needs at least 2 evidence quotes")
         if self.type == "multi-page" and len(distinct_pages) < 2:
             raise ValueError(f"{self.id}: 'multi-page' needs evidence on at least 2 pages")
         if self.type == "multi-document" and len(distinct_files) < 2:
