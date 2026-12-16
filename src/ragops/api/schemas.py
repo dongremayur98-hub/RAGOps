@@ -4,6 +4,8 @@ Responses list their fields explicitly, so nothing internal leaks by accident wh
 gains a field. FastAPI also turns these into the OpenAPI page at /docs.
 """
 
+from typing import Literal
+
 from pydantic import BaseModel, ConfigDict, Field
 
 
@@ -126,3 +128,41 @@ class ErrorDetail(BaseModel):
 
 class ErrorOut(BaseModel):
     error: ErrorDetail
+
+
+class TokenOut(BaseModel):
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int  # seconds
+
+
+class UserOut(Record):
+    id: str
+    email: str
+    display_name: str
+    role: str
+    is_active: bool
+    group_ids: list[str]
+    created_at: str
+
+
+class UserIn(BaseModel):
+    email: str = Field(min_length=3, max_length=320, pattern=r"^[^@\s]+@[^@\s]+$")
+    display_name: str = Field(default="", max_length=200)
+    role: Literal["viewer", "editor", "admin"]
+    password: str = Field(max_length=200)  # at least 12 characters, checked when hashing
+
+
+class UserUpdate(BaseModel):
+    role: Literal["viewer", "editor", "admin"] | None = None
+    is_active: bool | None = None
+
+
+class GroupIn(BaseModel):
+    name: str = Field(min_length=1, max_length=100)
+
+
+class GroupOut(Record):
+    id: str
+    name: str
+    member_ids: list[str]

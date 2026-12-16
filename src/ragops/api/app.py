@@ -8,8 +8,10 @@ Every response carries an X-Request-ID header. Errors have one shape,
 {"error": {"code", "message", "request_id"}}; an unexpected error says only that something
 went wrong, with the request id to find the details in the log, never the details.
 
-There is no login until Phase 5, so the server listens on localhost only (__main__.py), and
-every request acts as the one local user.
+Every route except /health, /ready and /auth/token needs a bearer token (M5.2,
+api/security.py): viewers read and ask, editors also upload and delete, admins also manage
+users and groups (api/accounts.py). The server still listens on localhost only (__main__.py)
+until production (P8) puts TLS in front of it.
 """
 
 import logging
@@ -25,6 +27,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from ragops.api.accounts import SelfChangeError
+from ragops.api.accounts import router as accounts_router
 from ragops.api.schemas import (
     ChatIn,
     ChatOut,
@@ -37,10 +41,18 @@ from ragops.api.schemas import (
     UploadOut,
     UsageOut,
 )
+from ragops.api.security import (
+    EditorAccess,
+    NotAuthenticatedError,
+    PermissionDeniedError,
+    ViewerAccess,
+)
+from ragops.auth.passwords import WeakPasswordError
 from ragops.config import Settings
-from ragops.db.conversations import LOCAL_USER_ID, ConversationNotFoundError
+from ragops.db.conversations import ConversationNotFoundError
 from ragops.db.documents import DocumentNotFoundError
 from ragops.db.engine import schema_revisions
+from ragops.db.users import DuplicateNameError, UserNotFoundError
 from ragops.ingestion.pipeline import IngestionError
 from ragops.ingestion.validation import InvalidFileError
 from ragops.presentation import retrieval_details
@@ -62,6 +74,11 @@ _USER_ERRORS = (
     (InvalidQuestionError, 400, "invalid_question"),
     (DocumentNotFoundError, 404, "not_found"),
     (ConversationNotFoundError, 404, "not_found"),
+    (UserNotFoundError, 404, "not_found"),
+    (PermissionDeniedError, 403, "forbidden"),
+    (DuplicateNameError, 409, "conflict"),
+    (WeakPasswordError, 400, "invalid_request"),
+    (SelfChangeError, 400, "invalid_request"),
 )
 
 
@@ -69,12 +86,18 @@ class UploadTooLargeError(Exception):
     """The upload is larger than settings.max_upload_mb."""
 
 
-def _error(request: Request, status: int, code: str, message: str) -> JSONResponse:
+class MissingJwtSecretError(RuntimeError):
+    """The API can't sign logins without RAGOPS_JWT_SECRET."""
+
+
+def _error(
+    request: Request, status: int, code: str, message: str, headers: dict | None = None
+) -> JSONResponse:
     request_id = getattr(request.state, "request_id", "")
     return JSONResponse(
         status_code=status,
         content={"error": {"code": code, "message": message, "request_id": request_id}},
-        headers={"X-Request-ID": request_id},
+        headers={"X-Request-ID": request_id, **(headers or {})},
     )
 
 
@@ -96,6 +119,11 @@ def _save_upload(upload: UploadFile, max_bytes: int, folder: Path) -> Path:
 
 
 def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
+    if service.settings.jwt_secret is None:
+        raise MissingJwtSecretError(
+            "Set RAGOPS_JWT_SECRET (at least 32 characters; openssl rand -hex 32 makes one)."
+        )
+
     # Starts the in-process worker (local mode with Chroma) and stops it on shutdown, after
     # the job in progress.
     @asynccontextmanager
@@ -110,6 +138,8 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             thread.join(timeout=60)
 
     app = FastAPI(title="RAGOps", version="0.1.0", lifespan=lifespan)
+    app.state.service = service  # for the routes and dependencies in other modules
+    app.include_router(accounts_router)
 
     @app.middleware("http")
     async def add_request_id(request: Request, call_next):
@@ -126,6 +156,12 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
             return _error(request, status, code, str(error))
 
         app.add_exception_handler(error_type, handle_user_error)
+
+    # 401 tells the client to log in (again); the header is what the OAuth2 standard asks for.
+    @app.exception_handler(NotAuthenticatedError)
+    def handle_not_authenticated(request: Request, error: NotAuthenticatedError):
+        headers = {"WWW-Authenticate": "Bearer"}
+        return _error(request, 401, "unauthorized", str(error), headers)
 
     @app.exception_handler(UploadTooLargeError)
     def handle_too_large(request: Request, _error_value: UploadTooLargeError):
@@ -182,6 +218,7 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     # document_id makes it a new version of that document.
     @app.post("/documents", status_code=202, response_model=UploadOut)
     def upload_document(
+        access: EditorAccess,
         file: Annotated[UploadFile, File()],
         document_id: Annotated[str | None, Form()] = None,
     ):
@@ -197,12 +234,12 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
         )
 
     @app.get("/documents", response_model=list[DocumentOut])
-    def list_documents():
+    def list_documents(access: ViewerAccess):
         return [DocumentOut.model_validate(record) for record in service.list_documents()]
 
     # One document; a deleted one is gone as far as the API is concerned.
     @app.get("/documents/{document_id}", response_model=DocumentOut)
-    def get_document(document_id: str):
+    def get_document(document_id: str, access: ViewerAccess):
         record = service.registry.get(document_id)
         if record is None or record.deleted_at is not None:
             raise DocumentNotFoundError("That document does not exist.")
@@ -210,18 +247,18 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
 
     # Hides the document at once; the returned job removes it.
     @app.delete("/documents/{document_id}", status_code=202, response_model=JobOut)
-    def delete_document(document_id: str):
+    def delete_document(document_id: str, access: EditorAccess):
         record = service.registry.get(document_id)
         if record is None or record.deleted_at is not None:
             raise DocumentNotFoundError("That document does not exist.")
         return JobOut.model_validate(service.request_delete(document_id))
 
     @app.get("/documents/{document_id}/jobs", response_model=list[JobOut])
-    def document_jobs(document_id: str):
+    def document_jobs(document_id: str, access: ViewerAccess):
         return [JobOut.model_validate(job) for job in service.jobs.for_document(document_id)]
 
     @app.get("/jobs/{job_id}", response_model=JobOut)
-    def get_job(job_id: str):
+    def get_job(job_id: str, access: ViewerAccess):
         job = service.jobs.get(job_id)
         if job is None:
             raise HTTPException(status_code=404, detail="That job does not exist.")
@@ -230,9 +267,9 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
     # Answers a question, in a new conversation or a given one, and stores both. The answer
     # comes with the passages it was based on and how it was answered, as the UI shows them.
     @app.post("/chat", response_model=ChatOut)
-    def chat(body: ChatIn):
+    def chat(body: ChatIn, access: ViewerAccess):
         conversation, answer, stage_seconds = service.chat(
-            LOCAL_USER_ID, body.question, body.conversation_id, body.document_ids
+            access.user_id, body.question, body.conversation_id, body.document_ids
         )
         sources = []
         for position, chunk in enumerate(answer.sources):
@@ -262,17 +299,17 @@ def create_app(service: RagService, run_worker_thread: bool = False) -> FastAPI:
 
     # Today's estimated spend, from the local usage ledger.
     @app.get("/usage/today", response_model=UsageOut)
-    def usage_today():
+    def usage_today(access: ViewerAccess):
         return UsageOut(spent_today_usd=service.usage_ledger.spent_today_usd())
 
     @app.get("/conversations", response_model=list[ConversationOut])
-    def list_conversations():
-        conversations = service.conversations.list_for_user(LOCAL_USER_ID)
+    def list_conversations(access: ViewerAccess):
+        conversations = service.conversations.list_for_user(access.user_id)
         return [ConversationOut.model_validate(conversation) for conversation in conversations]
 
     @app.get("/conversations/{conversation_id}", response_model=ConversationDetailOut)
-    def get_conversation(conversation_id: str):
-        conversation = service.conversations.get(conversation_id, LOCAL_USER_ID)
+    def get_conversation(conversation_id: str, access: ViewerAccess):
+        conversation = service.conversations.get(conversation_id, access.user_id)
         if conversation is None:
             raise ConversationNotFoundError("That conversation does not exist.")
         messages = service.conversations.messages(conversation_id)

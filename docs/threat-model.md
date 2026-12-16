@@ -53,10 +53,10 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| S1 | Someone calls the API as another user | Bearer JWT on every route except `/health`, `/ready` and login. Roles and groups are looked up on the server, never read from the token | M5.2 | 401 on every route without a valid token (the test lists the app's routes, so a new route can't skip it) |
-| S2 | Forged or altered token | HS256 pinned (no `none`, no algorithm from the header); signature, expiry and issued-at checked; the secret is at least 32 bytes and comes from settings, never git | M5.2 | Token tests: expired, tampered, wrong algorithm, wrong secret |
-| S3 | Password guessing | Argon2 hashes (pwdlib); a dummy hash is checked for unknown users so timing doesn't reveal which emails exist; per-user and per-tenant rate limits | M5.2, M5.4 | Login tests; rate-limit tests |
-| S4 | A disabled user keeps a valid token | The user row is read on every request; an inactive user is refused | M5.2 | Test: deactivate, then call |
+| S1 | Someone calls the API as another user | Bearer JWT on every route except `/health`, `/ready` and login. Roles and groups are looked up on the server, never read from the token | built (M5.2) | 401 on every route without a valid token (the test walks the OpenAPI schema, so a new route can't skip it) |
+| S2 | Forged or altered token | HS256 pinned (no `none`, no algorithm from the header); signature, expiry and issued-at checked; the secret is at least 32 bytes and comes from settings, never git | built (M5.2) | Token tests: expired, tampered, wrong algorithm, wrong secret |
+| S3 | Password guessing | Argon2 hashes (pwdlib); a dummy hash is checked for unknown users so timing doesn't reveal which emails exist; per-user and per-tenant rate limits | built (M5.2); rate limits M5.4 | Login tests; rate-limit tests |
+| S4 | A disabled user keeps a valid token | The user row is read on every request; an inactive user is refused | built (M5.2) | Test: deactivate, then call |
 
 ### Tampering
 
@@ -98,7 +98,7 @@ Status: **built** (on `main` or in an open PR), or the milestone that builds it.
 
 | # | Threat | Mitigation | Status | Test |
 |---|---|---|---|---|
-| E1 | A viewer uploads, deletes or shares; an editor manages users | Roles: viewer (read and ask), editor (+ upload, and change documents they may write), admin (+ users, groups, sharing, every document of the tenant). Checked on the server per route | M5.2, M5.3 | 403 tests for each role on each route |
+| E1 | A viewer uploads, deletes or shares; an editor manages users | Roles: viewer (read and ask), editor (+ upload, and change documents they may write), admin (+ users, groups, sharing, every document of the tenant). Checked on the server per route | roles built (M5.2); document writes M5.3 | 403 tests for each role on each route |
 | E2 | New code forgets the filter | The required `AccessContext` argument (Python fails without it) plus Row-Level Security in the database | M5.3 | Row-Level Security tests: the app role with no tenant set sees 0 rows |
 | E3 | The app's database role bypasses Row-Level Security | The app connects as a role that owns no table, has no `BYPASSRLS`, and is not a superuser; migrations run as the owner. `FORCE ROW LEVEL SECURITY` also binds the owner | M5.3 | CI test that runs queries as the app role |
 

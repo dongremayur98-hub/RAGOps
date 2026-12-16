@@ -4,6 +4,9 @@ The page talks to the API like any other client, so it holds no business logic a
 Gemini key: the API process owns the service, the database and the key. Responses come back
 as the API's own schema models. Any error response raises ApiError with the API's message,
 which was written for users; an unexpected error says only that something went wrong.
+
+From M5.2 every call but health and login needs a login: login() stores the bearer token on
+this client, so one client serves one user. The page keeps a client per browser session.
 """
 
 import time
@@ -17,8 +20,10 @@ from ragops.api.schemas import (
     ConversationOut,
     DocumentOut,
     JobOut,
+    TokenOut,
     UploadOut,
     UsageOut,
+    UserOut,
 )
 
 FINISHED_JOB_STATUSES = ("succeeded", "failed")
@@ -66,6 +71,25 @@ class RagOpsClient:
         except (ValueError, KeyError, TypeError):
             code, message = "http_error", f"The API answered with status {response.status_code}."
         raise ApiError(response.status_code, code, message, response.headers.get("X-Request-ID"))
+
+    # Logs in and keeps the token for every later call. A wrong email or password raises
+    # ApiError (401) with the API's message, the same for every kind of failure.
+    def login(self, email: str, password: str, tenant: str = "default") -> TokenOut:
+        form = {"username": email, "password": password, "tenant": tenant}
+        token = TokenOut.model_validate(self._request("POST", "/auth/token", data=form))
+        self.http.headers["Authorization"] = f"Bearer {token.access_token}"
+        return token
+
+    # Forgets the token; the next call needs a new login.
+    def logout(self) -> None:
+        self.http.headers.pop("Authorization", None)
+
+    @property
+    def is_logged_in(self) -> bool:
+        return "Authorization" in self.http.headers
+
+    def me(self) -> UserOut:
+        return UserOut.model_validate(self._request("GET", "/me"))
 
     def health(self) -> dict:
         return self._request("GET", "/health")

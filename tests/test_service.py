@@ -4,6 +4,7 @@ from ragops.config import Settings
 from ragops.db.conversations import ConversationRepository
 from ragops.db.documents import DocumentRepository
 from ragops.db.jobs import JobQueue
+from ragops.db.users import UserRepository
 from ragops.logging_setup import TraceWriter
 from ragops.service import RagService, build_service
 from ragops.storage.file_store import FileStore
@@ -39,6 +40,7 @@ def test_service_ingests_through_the_pipeline(tmp_path, make_pdf, fake_embedder,
         registry=DocumentRepository(sqlite_engine),
         jobs=JobQueue(sqlite_engine, lease_seconds=1800, retry_seconds=30),
         conversations=ConversationRepository(sqlite_engine),
+        users=UserRepository(sqlite_engine),
         file_store=FileStore(tmp_path / "files"),
         usage_ledger=UsageLedger(tmp_path / "usage.sqlite3"),
         traces=TraceWriter(tmp_path / "traces"),

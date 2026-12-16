@@ -6,6 +6,9 @@ Start the API first, then the page, both from the repo root:
 
 The page is a client of the HTTP API (M4.5). It holds no business logic, no database and no
 Gemini key, only the API's address (RAGOPS_API_URL, default http://127.0.0.1:8000).
+From M5.2 the page asks for a login first. Each browser session has its own client, which
+holds that session's token; when the API refuses the token (expired, or the user was
+deactivated) the page forgets it and asks for a login again.
 Streamlit runs this whole file again, top to bottom, on every click, so the page only lays
 things out and calls the API. Model output and document text are shown with st.text, which
 renders no Markdown and no HTML: a sentence such as ![x](http://evil.example/a.png) stays
@@ -17,7 +20,7 @@ import logging
 import streamlit as st
 
 from ragops.api.schemas import ChatOut
-from ragops.api_client import ClientSettings, RagOpsClient
+from ragops.api_client import ApiError, ClientSettings, RagOpsClient
 from ragops.logging_setup import configure_logging
 from ragops.presentation import (
     answer_lines,
@@ -35,18 +38,51 @@ UPLOAD_TYPES = ["pdf", "docx", "md"]
 JOB_WAIT_SECONDS = 60.0
 
 
-# Builds the real client once per server process; every browser tab shares it.
+# Sets up JSON logging once per server process.
 @st.cache_resource
-def build_real_client() -> RagOpsClient:
+def setup_logging() -> None:
     configure_logging()
-    return RagOpsClient(ClientSettings().api_url)
 
 
-# The client tests put into the session state, or the real one.
+# This browser session's client (tests put their own into the session state). Never shared
+# between sessions: it carries one user's token.
 def get_client() -> RagOpsClient:
-    if "client" in st.session_state:
-        return st.session_state["client"]
-    return build_real_client()
+    setup_logging()
+    if "client" not in st.session_state:
+        st.session_state["client"] = RagOpsClient(ClientSettings().api_url)
+    return st.session_state["client"]
+
+
+# True when the API refused the login itself; the token is then forgotten and the
+# conversation cleared, so the next run asks for a login with this message.
+def session_ended(client: RagOpsClient, error: Exception) -> bool:
+    if not (isinstance(error, ApiError) and error.status == 401):
+        return False
+    client.logout()
+    st.session_state["conversation_id"] = None
+    st.session_state["history"] = []
+    st.session_state["login_message"] = friendly_error(error)
+    return True
+
+
+# The login form. A failed login shows the API's message, the same for every failure.
+def show_login(client: RagOpsClient) -> None:
+    message = st.session_state.pop("login_message", None)
+    if message is not None:
+        st.info(message)
+    with st.form("login"):
+        email = st.text_input("Email")
+        password = st.text_input("Password", type="password")
+        tenant = st.text_input("Organization", value="default")
+        submitted = st.form_submit_button("Log in")
+    if not submitted:
+        return
+    try:
+        client.login(email.strip(), password, tenant.strip() or "default")
+    except Exception as error:
+        show_error(st, error)
+    else:
+        st.rerun()  # draw the page for the logged-in user
 
 
 # Shows an error sentence; unexpected errors also go to the log, which never holds the key.
@@ -101,6 +137,11 @@ def show_sidebar(client: RagOpsClient) -> None:
     if st.sidebar.button("New conversation", key="new-conversation"):
         st.session_state["conversation_id"] = None
         st.session_state["history"] = []
+    if st.sidebar.button("Log out", key="logout"):
+        client.logout()
+        st.session_state["conversation_id"] = None
+        st.session_state["history"] = []
+        st.rerun()
 
 
 # One question and its answer: sentences, sources, the retrieved context, how it was
@@ -127,9 +168,14 @@ def main() -> None:
     st.set_page_config(page_title="RAGOps")
     st.title("RAGOps")
     client = get_client()
+    if not client.is_logged_in:
+        show_login(client)
+        st.stop()
     try:
         show_sidebar(client)
-    except Exception as error:  # usually: the API is not running
+    except Exception as error:  # usually: the API is not running, or the login expired
+        if session_ended(client, error):
+            st.rerun()
         show_error(st, error)
         st.stop()
 
@@ -145,6 +191,8 @@ def main() -> None:
             history.append((question, answer))
         except Exception as error:
             logger.error("ask failed: %s", type(error).__name__)
+            if session_ended(client, error):
+                st.rerun()
             error_message = friendly_error(error)
 
     for past_question, answer in history:

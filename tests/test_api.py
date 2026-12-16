@@ -13,8 +13,8 @@ NEW_TEXT = "Employees accrue annual leave every two weeks from 2027."
 
 
 @pytest.fixture
-def client(fake_service):
-    with TestClient(create_app(fake_service)) as test_client:
+def client(fake_service, auth_headers):
+    with TestClient(create_app(fake_service), headers=auth_headers("admin")) as test_client:
         yield test_client
 
 
@@ -213,12 +213,14 @@ def test_too_large_uploads_are_refused(client, fake_service, make_pdf):
 
 
 # An unexpected error says only that something went wrong, never its message.
-def test_unexpected_errors_reveal_nothing(fake_service, monkeypatch):
+def test_unexpected_errors_reveal_nothing(fake_service, auth_headers, monkeypatch):
     def broken():
         raise RuntimeError("secret detail /Users/someone/data")
 
     monkeypatch.setattr(fake_service, "list_documents", broken)
-    with TestClient(create_app(fake_service), raise_server_exceptions=False) as client:
+    app = create_app(fake_service)
+    headers = auth_headers("viewer")
+    with TestClient(app, raise_server_exceptions=False, headers=headers) as client:
         response = client.get("/documents")
 
     assert response.status_code == 500

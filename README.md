@@ -71,7 +71,7 @@ Each phase ends with working software, passing tests and measured results. There
 | 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run waits for the full corpus. M2.2: chunk-independent relevance and context metrics. M2.3: answer judges built. M2.4: blind labeling page and judge-agreement report built; the 40 human labels come after the judged baseline run. M2.5: resumable experiment runner from TOML configs and a run comparison with bootstrap confidence intervals; baseline v1 waits for the full corpus) |
 | 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the runs on the full corpus. M3.1: embedding cache built, so no text is embedded twice; chunking experiments (256/512/1,024 tokens, section-aware Markdown) ready to run. M3.3: optional Cohere reranking with a fallback to the fused order. M3.4: follow-up rewriting in chat, optional query rewriting, multi-query and neighbor expansion. M3.5: per-answer setup and timings in the UI, and an experiment table; the new default is chosen once the runs exist) |
 | 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built (M4.1–M4.5); the pgvector parity runs wait for a PostgreSQL server and the whole corpus |
-| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | In progress: M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness |
+| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | In progress: M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness; M5.2 logins and roles |
 | 6. Multimodal | Scanned pages (OCR), tables, figures and charts | — |
 | 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | — |
 | 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | — |
@@ -98,12 +98,21 @@ Every setting is documented in [.env.example](.env.example). An invalid or missp
 
 ### Using the app
 
+First give the API a secret to sign logins with, and create the first admin:
+
+```bash
+echo "RAGOPS_JWT_SECRET=$(openssl rand -hex 32)" >> .env
+uv run python -m ragops.auth create-user --email you@example.com --role admin   # asks for a password (12+ characters)
+```
+
+Then start both:
+
 ```bash
 uv run python -m ragops.api                 # the API on http://127.0.0.1:8000 (keep it running)
 uv run streamlit run app/streamlit_app.py   # opens http://localhost:8501
 ```
 
-The page is a client of the API: the API holds the key, the database and the worker. Both are reachable from this computer only: they spend your Gemini quota and have no login yet.
+The page is a client of the API: the API holds the key, the database and the worker. Log in with your email and password; a login lasts 30 minutes (`RAGOPS_ACCESS_TOKEN_MINUTES`). Viewers read and ask, editors also upload and delete, admins also manage users and groups (in the API: `/users` and `/groups`, documented at http://127.0.0.1:8000/docs). Both stay reachable from this computer only: they spend your Gemini quota.
 
 In the sidebar, upload a PDF, Word (.docx) or Markdown (.md) file and press **Ingest**; the page waits up to a minute for the ingestion job. The document list shows each file's status, page (or section) and chunk counts, and a **Delete** button. A Word or Markdown file has no pages, so its citations name a section: the text from one heading to the next, numbered from 1. Ask questions in the chat box. Each answer shows its sentences with source marks such as `[S1]`, the cited file and page, a **Retrieved context** panel with the passages and their similarity scores, and a trace id for the logs. When the documents don't cover the question, the app says "I don't know" instead of guessing. A follow-up question ("and for part-time staff?") is rewritten with the conversation's earlier questions before the search; **New conversation** starts over.
 
