@@ -37,7 +37,7 @@ Facts checked on 2026-12-16 (Context7, and runs on corpus documents):
 
 ## Consequences
 - Charts can be found and cited through their descriptions, and the answer model can read the chart itself when asked.
-- Each document with figures costs up to `max_figures_per_document` vision calls once; reindexing and other collections reuse the stored descriptions.
+- Each document with figures costs up to `max_figures_per_document` vision calls once; reindexing and other collections reuse the stored descriptions. Counted locally on 2026-12-16: 154 figures in the 16 corpus PDFs (70 in the DOL employer guide, 0 in three), at most 104 calls with the default cap of 20.
 - A described value can be wrong: the chunk says `figure`, and the picture is kept beside it (thumbnails in M6.4); threat model T5.
 - Table detection costs a process start per document (about a second) and survives native crashes.
 
