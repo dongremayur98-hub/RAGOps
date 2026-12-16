@@ -53,3 +53,42 @@ jobs:
       # "postgres" run against the service container above.
       - name: Run offline tests
         run: uv run pytest -m "not live"
+
+  # Builds the image and starts it, so a broken Dockerfile fails here and not at deploy time.
+  # Nothing is pushed anywhere: there is no registry or platform until M8.4. Needs no real key.
+  docker-smoke:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build the image
+        run: docker build --tag ragops:ci .
+
+      # Throwaway values that live only in this job; the API refuses to start without a
+      # 32-character signing secret, and the Gemini key is never used by /health.
+      - name: Start the container
+        run: |
+          docker run --detach --name ragops-ci \
+            --publish 127.0.0.1:8000:8000 \
+            --env RAGOPS_GEMINI_API_KEY=ci-dummy-key \
+            --env RAGOPS_JWT_SECRET=ci-only-signing-secret-0123456789abcdef \
+            ragops:ci
+
+      - name: Wait for /health
+        run: |
+          for attempt in $(seq 1 30); do
+            if curl --silent --fail http://127.0.0.1:8000/health; then exit 0; fi
+            sleep 2
+          done
+          docker logs ragops-ci
+          exit 1
+
+      - name: Check the image is safe to ship
+        run: |
+          user_id="$(docker exec ragops-ci id -u)"
+          echo "container user id: ${user_id}"
+          test "${user_id}" != "0"
+          # No secrets or document data baked in.
+          docker run --rm --entrypoint python ragops:ci -c \
+            "import os; assert not os.path.exists('/app/.env'); assert not os.listdir('/app/data')"
+          docker image inspect ragops:ci --format '{{.Size}} bytes'

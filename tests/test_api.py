@@ -5,8 +5,8 @@ run_next_job instead of a worker thread, so every test is deterministic."""
 import pytest
 from fastapi.testclient import TestClient
 
-from ragops.api.__main__ import API_HOST
 from ragops.api.app import create_app
+from ragops.config import Settings
 
 LEAVE_TEXT = "Employees accrue annual leave every month."
 NEW_TEXT = "Employees accrue annual leave every two weeks from 2027."
@@ -230,5 +230,12 @@ def test_unexpected_errors_reveal_nothing(fake_service, auth_headers, monkeypatc
 
 
 # No login until Phase 5, so the API must only listen on this machine.
-def test_the_api_listens_on_localhost_only():
-    assert API_HOST == "127.0.0.1"
+# Only the Docker image sets RAGOPS_API_HOST (to 0.0.0.0, inside the container).
+def test_the_api_listens_on_localhost_only_by_default():
+    assert Settings(_env_file=None, gemini_api_key="fake-key").api_host == "127.0.0.1"
+
+
+def test_the_api_host_can_be_set_for_the_container(monkeypatch):
+    monkeypatch.setenv("RAGOPS_API_HOST", "0.0.0.0")
+
+    assert Settings(_env_file=None, gemini_api_key="fake-key").api_host == "0.0.0.0"
