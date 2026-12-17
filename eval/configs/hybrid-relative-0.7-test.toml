@@ -1,0 +1,13 @@
+# Experiment 3: relative-score fusion, vector weight 0.7.
+# Retrieval only: one query embedding per answerable test item (cached after the first run).
+name = "hybrid-relative-0.7-test"
+description = "Experiment 3: relative-score fusion, vector weight 0.7."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "test"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "hybrid_relative"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30
+fusion_alpha = 0.7

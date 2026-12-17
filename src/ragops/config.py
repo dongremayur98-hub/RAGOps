@@ -67,9 +67,9 @@ class Settings(BaseSettings):
     # Retrieval and answering.
     retrieval_top_k: int = Field(default=6, gt=0)  # chunks retrieved per question
     # How chunks are found (P3): "vector" (embedding similarity), "bm25" (keyword search), or
-    # both fused: "hybrid_rrf" (by rank) or "hybrid_relative" (by scaled score). It stays
-    # "vector" until an evaluation run shows another is better.
-    retrieval_strategy: Literal["vector", "bm25", "hybrid_rrf", "hybrid_relative"] = "vector"
+    # both fused: "hybrid_rrf" (by rank) or "hybrid_relative" (by scaled score). The default is
+    # "hybrid_rrf", chosen on the dev and test splits (ADR-0029).
+    retrieval_strategy: Literal["vector", "bm25", "hybrid_rrf", "hybrid_relative"] = "hybrid_rrf"
     # Chunks each search returns before fusion keeps the best retrieval_top_k.
     fusion_candidates: int = Field(default=30, gt=0)
     rrf_k: int = Field(default=60, gt=0)  # RRF score = sum of 1 / (rrf_k + rank)

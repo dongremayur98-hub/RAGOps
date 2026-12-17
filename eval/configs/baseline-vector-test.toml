@@ -1,0 +1,12 @@
+# Experiment 1: vector search only (the Phase 1 default).
+# Retrieval only: one query embedding per answerable test item (cached after the first run).
+name = "baseline-vector-test"
+description = "Experiment 1: vector search only (the Phase 1 default)."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "test"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30

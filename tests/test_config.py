@@ -42,7 +42,7 @@ def test_defaults_match_the_plan():
     assert settings.max_question_chars == 2000
     assert settings.max_embed_tokens_per_minute == 30_000
     assert settings.retrieval_top_k == 6
-    assert settings.retrieval_strategy == "vector"  # until an evaluation run picks another
+    assert settings.retrieval_strategy == "hybrid_rrf"  # chosen in ADR-0029
     assert settings.fusion_candidates == 30
     assert settings.rrf_k == 60
     assert settings.fusion_alpha == 0.5
