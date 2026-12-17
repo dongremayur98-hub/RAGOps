@@ -7,7 +7,7 @@
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016 AS build
 # The same uv series as pyproject.toml's required-version. uv lives in this stage only.
 RUN pip install --no-cache-dir "uv==0.12.7"
-# Copy, not hard-link: NLTK refuses data files with more than one link (see CLAUDE.md).
+# Copy, not hard-link: NLTK refuses data files with more than one link.
 ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 # Dependencies first, so editing code does not reinstall them.

@@ -230,3 +230,8 @@ data/
 eval/runs/*/items.jsonl
 # Drafted golden candidates hold whole chunk texts; approved items go to golden_v1.jsonl.
 eval/datasets/candidates/
+
+# Local AI-assistant setup and working notes (kept out of the repo)
+CLAUDE.md
+.claude/
+docs/superpowers/

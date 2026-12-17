@@ -1,6 +1,6 @@
 """Hybrid search: combines the vector ranking and the keyword (BM25) ranking into one.
 
-Plain Python, so the math is visible and tested (CLAUDE.md: plain Python beats a framework).
+Plain Python, so the math is visible and tested.
 
 - Reciprocal rank fusion (RRF) uses only positions: score = sum of 1 / (k + rank) over the
   lists a chunk appears in, ranks counted from 1. A chunk both searches rank fairly high

@@ -49,7 +49,7 @@ def test_storing_a_text_twice_keeps_the_latest(tmp_path):
     assert cache.get_many(MODEL, 3, ["a text"]) == {"a text": [0.4, 0.5, 0.6]}
 
 
-# Only hashes are stored, never the text itself (CLAUDE.md: never log document text).
+# Only hashes are stored, never the text itself: document text is never logged.
 def test_the_text_itself_is_not_stored(tmp_path):
     path = tmp_path / "cache.sqlite3"
     EmbeddingCache(path).put_many(MODEL, 3, ["secret clause 7"], [[0.1, 0.2, 0.3]])
