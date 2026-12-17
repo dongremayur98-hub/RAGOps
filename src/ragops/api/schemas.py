@@ -153,7 +153,8 @@ class ChatOut(BaseModel):
 
 
 class UsageOut(BaseModel):
-    spent_today_usd: float  # estimated paid-tier cost of today's (UTC) Gemini calls
+    # Estimated paid-tier cost of the caller's tenant's Gemini calls today (UTC).
+    spent_today_usd: float
 
 
 class ConversationOut(Record):

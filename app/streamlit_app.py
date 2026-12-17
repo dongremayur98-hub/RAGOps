@@ -230,7 +230,9 @@ def main() -> None:
     prompt = (
         "Your reply to the question below" if waiting else "Ask a question about your documents"
     )
-    question = st.chat_input(prompt)
+    # A fixed key keeps the box the same widget when its prompt changes; without it Streamlit
+    # sees a new widget and drops the reply typed into the old one.
+    question = st.chat_input(prompt, key="chat-box")
     error_message = None
     if question is not None:
         try:

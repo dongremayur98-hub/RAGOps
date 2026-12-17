@@ -41,7 +41,11 @@ from ragops.auth.access import AccessContext, PermissionDeniedError
 from ragops.config import Settings
 from ragops.db.assets import AssetNotFoundError, AssetRepository
 from ragops.db.audit import AuditLog
-from ragops.db.clarifications import ClarificationNotFoundError, ClarificationRepository
+from ragops.db.clarifications import (
+    ClarificationNotFoundError,
+    ClarificationRepository,
+    all_tenant_ids,
+)
 from ragops.db.conversations import ConversationNotFoundError, ConversationRepository
 from ragops.db.documents import DocumentNotFoundError, DocumentRepository, import_old_registry
 from ragops.db.engine import create_db_engine, prepare_database, resolve_database_url
@@ -709,8 +713,21 @@ class RagService:
     def _purge_expired_pauses(self, access: AccessContext) -> None:
         if self.clarifications is None or self.checkpointer is None:
             return
-        for thread_id in self.clarifications.remove_expired(access, utc_now()):
+        for thread_id in self.clarifications.remove_expired(access.tenant_id, utc_now()):
             self.checkpointer.delete_thread(thread_id)
+
+    # Removes every tenant's expired pauses and checkpoints, for the worker: a tenant that
+    # stops chatting would otherwise keep a paused question's text for good. Returns how many.
+    def purge_all_expired_pauses(self) -> int:
+        if self.clarifications is None or self.checkpointer is None:
+            return 0
+        removed = 0
+        for tenant_id in all_tenant_ids(self.clarifications.engine):
+            with tenant_scope(tenant_id):
+                for thread_id in self.clarifications.remove_expired(tenant_id, utc_now()):
+                    self.checkpointer.delete_thread(thread_id)
+                    removed += 1
+        return removed
 
     # ask, plus what evaluation needs: every retrieved chunk (the answer's sources are only
     # those sent to the model) and the seconds each stage took. One query embedding.

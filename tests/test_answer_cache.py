@@ -155,3 +155,14 @@ def test_an_abstention_is_not_cached(cached_service, fake_llm):
 
     assert answer.abstain_reason == "model_found_no_answer"
     assert len(fake_llm.prompts) > before  # asked again, not served from the cache
+
+
+# A setting that changes what the agent does changes the answer, so it must change the cache
+# key. Every agent_* setting is one (a new one added later fails here until it is listed).
+def test_every_agent_setting_is_part_of_the_cache_fingerprint():
+    from ragops.answer_cache import ANSWER_AFFECTING_SETTINGS
+    from ragops.config import Settings
+
+    agent_settings = {name for name in Settings.model_fields if name.startswith("agent_")}
+
+    assert agent_settings <= set(ANSWER_AFFECTING_SETTINGS)

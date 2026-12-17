@@ -13,7 +13,7 @@ from sqlalchemy import Engine, delete, select
 from sqlalchemy.orm import Session
 
 from ragops.auth.access import AccessContext
-from ragops.db.tables import PendingClarification
+from ragops.db.tables import PendingClarification, Tenant
 
 
 @dataclass(frozen=True)
@@ -92,13 +92,13 @@ class ClarificationRepository:
             )
             return thread_id
 
-    # Removes this tenant's expired pauses (the caller's tenant is the one in scope) and
+    # Removes one tenant's expired pauses (that tenant must be the one in scope) and
     # returns their thread ids.
-    def remove_expired(self, access: AccessContext, now: datetime) -> list[str]:
+    def remove_expired(self, tenant_id: str, now: datetime) -> list[str]:
         with Session(self.engine) as session, session.begin():
             rows = session.scalars(
                 select(PendingClarification).where(
-                    PendingClarification.tenant_id == access.tenant_id,
+                    PendingClarification.tenant_id == tenant_id,
                     PendingClarification.expires_at <= now,
                 )
             ).all()
@@ -106,6 +106,13 @@ class ClarificationRepository:
             for row in rows:
                 session.delete(row)
             return thread_ids
+
+
+# Every tenant's id, so a sweep can visit each in its own scope (the tenants table is not
+# row-level secured).
+def all_tenant_ids(engine: Engine) -> list[str]:
+    with Session(engine) as session:
+        return list(session.scalars(select(Tenant.id)))
 
 
 # SQLite returns naive datetimes; they were stored as UTC.

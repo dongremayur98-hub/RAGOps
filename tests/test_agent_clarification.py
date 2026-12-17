@@ -242,6 +242,41 @@ def test_somebody_elses_or_an_expired_pause_cannot_be_resumed(paused_service, mo
         paused_service.answer_clarification(OPERATOR, pause.value.clarification_id, "the Senate")
 
 
+# A tenant that never chats again must not keep a paused question's text: the worker's sweep
+# removes every tenant's expired pauses and their checkpoints.
+def test_the_sweep_removes_expired_pauses_of_idle_tenants(
+    paused_service, sqlite_engine, tmp_path, monkeypatch
+):
+    with pytest.raises(ClarificationRequested):
+        paused_service.chat(OPERATOR, "How long do they serve?")
+    assert paused_service.purge_all_expired_pauses() == 0  # not expired yet
+    assert len(pending_rows(sqlite_engine)) == 1
+
+    import ragops.service as service_module
+
+    later = service_module.utc_now() + timedelta(minutes=31)
+    monkeypatch.setattr(service_module, "utc_now", lambda: later)
+
+    assert paused_service.purge_all_expired_pauses() == 1
+    assert pending_rows(sqlite_engine) == []
+    assert b"Which chamber?" not in stored_bytes(tmp_path)  # the question text is gone too
+
+
+def test_an_idle_worker_sweeps(paused_service, sqlite_engine, monkeypatch):
+    import threading
+
+    from ragops.worker import run_worker
+
+    swept = []
+    monkeypatch.setattr(paused_service, "purge_all_expired_pauses", lambda: swept.append(1) or 0)
+    stop = threading.Event()
+    threading.Timer(0.3, stop.set).start()
+
+    run_worker(paused_service, "test-worker", stop, poll_seconds=0.05)
+
+    assert len(swept) == 1  # once a minute, and the first idle poll counts
+
+
 def test_the_agent_never_pauses_unless_the_setting_is_on(paused_service):
     paused_service.settings = paused_service.settings.model_copy(
         update={"agent_clarification": False}

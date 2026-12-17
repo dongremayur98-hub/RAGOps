@@ -40,7 +40,7 @@ What this means here: **a checkpoint of a mid-run agent holds retrieved document
 - **The pause table has no question hash**, and holds ids, the optional conversation and document filter, the checkpoint thread id and the expiry. The question and the user's reply are in the checkpoint (the typed question is kept as `asked`).
 - **The stored conversation holds the question as typed and the final answer.** The clarifying question and the reply are not stored as messages (a follow-up's history therefore doesn't include them).
 - **The wall-clock limit restarts at the reply**; calls, tokens and cost carry across the pause (they are in the state).
-- **Expired pauses are removed lazily**: on the same tenant's next chat or reply. A run that doesn't pause deletes its checkpoint thread at once.
+- **Expired pauses are removed on the tenant's next chat or reply, and by the worker**: an idle worker sweeps every tenant once a minute (`purge_all_expired_pauses`), so a tenant that stops chatting does not keep a paused question's text (found by the repo audit). A run that doesn't pause deletes its checkpoint thread at once.
 - **A failed reply** (budget, model error) removes the pause; the user asks again.
 - **The evaluation runner never pauses**: `ask_with_details` pauses only when `chat` passes a pause target.
 - **Not run:** PostgreSQL's saver (tested in CI only), the page against a real browser, and any real Gemini call.
