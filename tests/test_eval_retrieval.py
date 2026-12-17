@@ -99,7 +99,7 @@ def test_main_writes_summary_and_items(fake_service, make_pdf, tmp_path, monkeyp
     assert summary["indexed_documents"] == ["leave.pdf"]
     assert summary["items_with_evidence_not_indexed"] == 0
     assert len(summary["dataset_sha256"]) == 64
-    assert summary["retrieval_strategy"] == "vector"
+    assert summary["retrieval_strategy"] == "hybrid_rrf"
     assert summary["retrieval_top_k"] == 10
     assert summary["seconds_p95"]["total"] >= summary["seconds_p50"]["total"] > 0
     assert len((run_folder / "items.jsonl").read_text().splitlines()) == 1

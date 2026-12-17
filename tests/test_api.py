@@ -117,7 +117,7 @@ def test_chat_stores_conversations_and_uses_history(client, fake_service, fake_l
     assert answer["sources"][0]["source_id"] == "S1"
     assert LEAVE_TEXT in answer["sources"][0]["text"]
     assert answer["sources"][0]["similarity"] > 0.99  # the fake embeds equal texts equally
-    assert "strategy: vector" in answer["details"]
+    assert "strategy: hybrid_rrf" in answer["details"]
     assert answer["details"][-1].startswith("total: ")
     assert answer["cost_usd"] >= 0
     conversation_id = answer["conversation_id"]

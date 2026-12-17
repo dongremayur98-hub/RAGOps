@@ -1,0 +1,12 @@
+# Experiment 4: reciprocal rank fusion, k = 60.
+# Retrieval only: one query embedding per answerable test item (cached after the first run).
+name = "hybrid-rrf-test"
+description = "Experiment 4: reciprocal rank fusion, k = 60."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "test"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "hybrid_rrf"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30
