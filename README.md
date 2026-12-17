@@ -2,7 +2,14 @@
 
 **An enterprise RAG platform that grounds every answer in the documents you're allowed to see, with checked citations, measured quality and authorization enforced in the database.**
 
-> **Status: the code of every phase is built; the measurement runs are under way.** Phase 0 is done (tagged `phase-0`). Phase 1 (basic RAG) is done (tagged `phase-1`): ingestion and answering work end to end, and its baseline is measured on the whole 16-document corpus ([docs/baselines.md](docs/baselines.md): Hit@5 0.833, citation validity 1.0, 4 of 4 unanswerable questions abstained). Phases 2–8 were started early and their code is merged: the evaluation harness, retrieval experiments, the FastAPI platform with PostgreSQL + pgvector, security and tenancy, multimodal ingestion, the agent, and production hardening. What remains is mostly measurement: each phase's acceptance runs, the human review and labeling steps, and the deployment itself, which waits for a platform choice. The roadmap below has the detail.
+> **Status: the code of every phase is built; the measurement runs are under way.** Phases 0 and 1 are done and tagged (`phase-0`, `phase-1`): ingestion and answering work end to end, with a measured baseline (see [Results so far](#results-so-far)). The code for phases 2–8 is merged and tested in CI:
+> - the evaluation harness and retrieval experiments
+> - the FastAPI platform on PostgreSQL + pgvector
+> - security and tenancy
+> - multimodal ingestion and the agent
+> - production hardening
+>
+> What remains is mostly measurement: each phase's acceptance runs and the human review and labelling steps. The deployment waits for a platform choice. RAGOps is not deployed.
 
 ## What it does
 
@@ -60,21 +67,96 @@ It is a **modular monolith**: one Python package, `ragops`.
 | Agents | LangGraph, for complex questions only (P7) |
 | Observability | JSON logs (P1), Langfuse Cloud (P8) |
 
+## Results so far
+
+These are development measurements on a small public corpus, not production benchmarks. Every run's configuration, dataset hash and environment are committed under [eval/runs/](eval/runs/).
+
+**Phase 1 baseline** ([docs/baselines.md](docs/baselines.md)). The baseline used vector retrieval and one grounded answer call, over 16 public-domain U.S. government PDFs (1,661 chunks), on the 22-question `golden_v0` set:
+
+| Hit@5 | MRR | Citation validity | Unanswerable abstained | Answerable answered | Context recall |
+|:---:|:---:|:---:|:---:|:---:|:---:|
+| 0.833 | 0.607 | 1.0 | 4 / 4 | 18 / 18 | 0.833 |
+
+**Retrieval strategies** ([docs/experiments.md](docs/experiments.md), [ADR-0029](docs/adr/0029-default-retrieval-hybrid-rrf.md)). Six strategies were compared on the `golden_v1` dev split (12 answerable questions), then once on the test split (6):
+
+| Strategy | Dev Hit@5 | Dev MRR | Test Hit@5 | Test MRR |
+|---|:---:|:---:|:---:|:---:|
+| vector | 0.833 | 0.598 | 0.833 | 0.625 |
+| bm25 | 0.833 | 0.715 | 1.000 | 0.694 |
+| hybrid, relative-score fusion (alpha 0.5) | 0.917 | 0.765 | 0.833 | 0.767 |
+| **hybrid, reciprocal rank fusion** (now the default) | **1.000** | 0.711 | **1.000** | 0.783 |
+
+The table shows four of the six strategies. Alpha 0.3 and 0.7 are in the ADR. With this few questions, none of the Hit@5 gains is statistically significant under paired bootstrap 95% intervals. On dev, the MRR gains of RRF and alpha 0.7 are. RRF became the default because it was best or tied on Hit@5 on both splits and has no weight to tune. Hybrid search adds about 0.34 s per question.
+
+**Not measured yet:**
+- LLM-judged answer quality on `golden_v1`
+- chunking, reranking and query-rewriting runs
+- pgvector parity with Chroma
+- agent versus single-pass answering
+- the multimodal subsets and the live red-team run
+
 ## Roadmap
 
 Each phase ends with working software, passing tests and measured results. There are no dates: a phase is done when its acceptance criteria pass.
 
 | Phase | Goal | Status |
 |---|---|---|
-| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | Done, tagged `phase-0` (scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15) |
-| 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | Done, tagged `phase-1` (M1.1–M1.3 ingestion, M1.4 retrieval and answering, M1.5 web UI, M1.6 retrieval and answer metrics; baseline recorded in [docs/baselines.md](docs/baselines.md)) |
-| 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | In progress (M2.1: dev/test splits, candidate drafting and a review page; the draft run has not run yet. M2.2: chunk-independent relevance and context metrics. M2.3: answer judges built. M2.4: blind labeling page and judge-agreement report built; the 40 human labels come after the judged baseline run. M2.5: resumable experiment runner from TOML configs and a run comparison with bootstrap confidence intervals; baseline v1 is next) |
-| 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | In progress (M3.2: BM25 and hybrid fusion built, selectable by setting; the default stays vector search until the experiment runs. M3.1: embedding cache built, so no text is embedded twice; chunking experiments (256/512/1,024 tokens, section-aware Markdown) ready to run. M3.3: optional Cohere reranking with a fallback to the fused order. M3.4: follow-up rewriting in chat, optional query rewriting, multi-query and neighbor expansion. M3.5: per-answer setup and timings in the UI, and an experiment table; the new default is chosen once the runs exist) |
-| 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built (M4.1–M4.5); the pgvector parity runs wait for a PostgreSQL server |
-| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | Built (the `phase-5` tag waits for the live red-team run): M5.1 threat model ([docs/threat-model.md](docs/threat-model.md)) and canary test harness; M5.2 logins and roles; M5.3 document permissions and Row-Level Security; M5.4 audit log, rate limits, secure deletion; M5.5 red-team suite ([docs/red-team.md](docs/red-team.md)) and RBAC golden items |
-| 6. Multimodal | Scanned pages (OCR), tables, figures and charts | In progress (M6.1: document assets and scanned pages read by Gemini vision; M6.2: tables as Markdown chunks with caption and header; M6.3: figures and charts described by Gemini vision, optionally shown to the answer model; M6.4: table, figure and scanned-page citations labelled and shown as thumbnails, ingestion cost per page; all off by default, with golden subsets whose runs wait for the API) |
-| 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | In progress (M7.1: a comparison and multi-hop golden subset, 9 items, waiting for the owner's review and the single-pass run; M7.2: the agent graph and router, off by default; M7.3 part 1: a per-question budget of model calls, tokens, cost and time, see [ADR-0027](docs/adr/0027-agent-budgets.md); M7.3 part 2: the agent may pause once to ask a clarifying question, with a text-free checkpoint, off by default, see [ADR-0028](docs/adr/0028-agent-clarification-and-checkpoints.md); M7.4: the evaluation runner records a question stopped by its budget as a failed item; the agent vs single-pass comparison waits for the runs) |
-| 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | In progress (M8.1: Dockerfile, `.dockerignore` and a CI smoke test; see [ADR-0020](docs/adr/0020-docker-image.md); M8.2 part 1: Langfuse Cloud export with an allowlist and masking, off unless keys are set, see [ADR-0021](docs/adr/0021-langfuse-export-allowlist.md); M8.2 part 2: thumbs up or down on answers, stored and sent to Langfuse as a score, see [ADR-0022](docs/adr/0022-answer-feedback.md); M8.3 part 1: an exact-match answer cache and a per-tenant daily budget, see [ADR-0023](docs/adr/0023-answer-cache-and-tenant-budget.md); M8.3 part 2: shorter chat timeouts, an optional fallback model and a load test, see [ADR-0024](docs/adr/0024-chat-timeouts-and-fallback-model.md); M8.5: a manual release gate on committed run summaries and a release and monitoring checklist, see [ADR-0025](docs/adr/0025-release-gate-on-summaries.md) and [docs/monitoring.md](docs/monitoring.md); M8.4 platform-independent part: a CI-tested backup restore check, release image publishing and [docs/runbook.md](docs/runbook.md), see [ADR-0026](docs/adr/0026-portable-operations.md); the deployment itself waits for a platform choice) |
+| 0. Foundation | uv project, config, CI, Gemini smoke test, architecture docs and ADRs, seed golden set | **Done**, tagged `phase-0` |
+| 1. Basic RAG | Upload a PDF, ask a question, get an answer with page citations; baseline metrics | **Done**, tagged `phase-1`; baseline in [docs/baselines.md](docs/baselines.md) |
+| 2. Evaluation harness | ~100-item golden set, LLM judges validated against human labels, experiment runner | Built; the judged baseline run and the human labels are next |
+| 3. Retrieval engineering | Chunking, BM25 + hybrid fusion, reranking, query rewriting, each measured | Built; hybrid RRF chosen as the default ([ADR-0029](docs/adr/0029-default-retrieval-hybrid-rrf.md)); chunking, reranking and query-rewriting runs are next |
+| 4. Platform | FastAPI, PostgreSQL + pgvector, background ingestion worker, document versioning | Built; the pgvector parity runs wait for a PostgreSQL server |
+| 5. Security and tenancy | Auth, roles, document ACLs, Row-Level Security, audit, canary leak tests | Built; the `phase-5` tag waits for the live red-team run |
+| 6. Multimodal | Scanned pages (OCR), tables, figures and charts | Built, off by default; the golden-subset runs are next |
+| 7. Agentic RAG | LangGraph multi-step workflow for complex questions, adopted only if evaluation shows it helps | Built, off by default; the agent vs single-pass comparison is next |
+| 8. Production | Docker image built in CI, tracing, caching, rate limits, deployment, release evaluation gate | Built, except the deployment, which waits for a platform choice |
+
+<details>
+<summary><b>Milestone detail</b></summary>
+
+- **Phase 0:** scaffold, config, CI, docs, Gemini smoke test, and the seed golden set, reviewed by the owner on 2026-12-15.
+- **Phase 1:**
+  - M1.1–M1.3: ingestion
+  - M1.4: retrieval and answering
+  - M1.5: web UI
+  - M1.6: retrieval and answer metrics
+- **Phase 2:**
+  - M2.1: dev/test splits, candidate drafting and a review page; the draft run has not run yet. `golden_v2` adds 26 hand-written items (48 in all).
+  - M2.2: chunk-independent relevance and context metrics.
+  - M2.3: answer judges.
+  - M2.4: a blind labelling page and a judge-agreement report; the 40 human labels come after the judged baseline run.
+  - M2.5: a resumable experiment runner from TOML configs, and a run comparison with bootstrap confidence intervals.
+- **Phase 3:**
+  - M3.1: an embedding cache, so no text is embedded twice; chunking experiments (256/512/1,024 tokens, section-aware Markdown) are ready to run.
+  - M3.2: BM25 and hybrid fusion (relative-score and RRF), selectable by setting.
+  - M3.3: optional Cohere reranking with a fallback to the fused order.
+  - M3.4: follow-up rewriting in chat, optional query rewriting, multi-query and neighbour expansion.
+  - M3.5: per-answer setup and timings in the UI, an experiment table, and experiments 1–4 on the dev and test splits, which made hybrid RRF the default.
+- **Phase 4:** M4.1–M4.5.
+- **Phase 5:**
+  - M5.1: [threat model](docs/threat-model.md) and canary test harness
+  - M5.2: logins and roles
+  - M5.3: document permissions and Row-Level Security
+  - M5.4: audit log, rate limits, secure deletion
+  - M5.5: [red-team suite](docs/red-team.md) and RBAC golden items
+- **Phase 6:**
+  - M6.1: document assets and scanned pages read by Gemini vision
+  - M6.2: tables as Markdown chunks with caption and header
+  - M6.3: figures and charts described by Gemini vision, optionally shown to the answer model
+  - M6.4: table, figure and scanned-page citations labelled and shown as thumbnails, plus ingestion cost per page
+- **Phase 7:**
+  - M7.1: a comparison and multi-hop golden subset (9 items), waiting for the owner's review and the single-pass run
+  - M7.2: the agent graph and router
+  - M7.3: a per-question budget of model calls, tokens, cost and time ([ADR-0027](docs/adr/0027-agent-budgets.md)), and one optional clarifying question with a text-free checkpoint ([ADR-0028](docs/adr/0028-agent-clarification-and-checkpoints.md))
+  - M7.4: the evaluation runner records a question stopped by its budget as a failed item
+- **Phase 8:**
+  - M8.1: Dockerfile, `.dockerignore` and a CI smoke test ([ADR-0020](docs/adr/0020-docker-image.md))
+  - M8.2: Langfuse Cloud export with an allowlist and masking, off unless keys are set ([ADR-0021](docs/adr/0021-langfuse-export-allowlist.md)), and thumbs up or down on answers, sent to Langfuse as a score ([ADR-0022](docs/adr/0022-answer-feedback.md))
+  - M8.3: an exact-match answer cache and a per-tenant daily budget ([ADR-0023](docs/adr/0023-answer-cache-and-tenant-budget.md)), and shorter chat timeouts, an optional fallback model and a load test ([ADR-0024](docs/adr/0024-chat-timeouts-and-fallback-model.md))
+  - M8.4 (platform-independent part): a CI-tested backup restore check, release image publishing and the [runbook](docs/runbook.md) ([ADR-0026](docs/adr/0026-portable-operations.md))
+  - M8.5: a manual release gate on committed run summaries and a release and [monitoring](docs/monitoring.md) checklist ([ADR-0025](docs/adr/0025-release-gate-on-summaries.md))
+
+</details>
 
 ## Documentation
 
@@ -152,4 +234,4 @@ Ingest the copies into a separate data folder with `RAGOPS_OCR_SCANNED_PAGES=tru
 
 ## License
 
-None yet; the repo is private. PyMuPDF is AGPL-3.0, so if this repo goes public it will use an AGPL-compatible license.
+No license has been chosen yet, so all rights are reserved for now. PyMuPDF is AGPL-3.0, so the license will be AGPL-compatible.
