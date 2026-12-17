@@ -27,3 +27,6 @@ M8.1 ships the app as a container. The owner's machine has no Docker Desktop, so
 
 ## Revisit when
 M8.4 chooses a platform with TLS in front: the API can then bind `0.0.0.0` in production on purpose, and the registry push, image scanning and a smaller base image can be added.
+
+## Update: the image no longer carries Streamlit (repo audit, finding 6)
+The image was built with `uv sync --no-dev`, which installed Streamlit and, through it, pandas, pyarrow and pydeck (about 200 MB the API never imports), and copied `app/`. Streamlit now sits in the `ui` dependency group (`pyproject.toml`); `default-groups` keeps it in a plain `uv sync` for developers and CI, and the Dockerfile uses `--no-group ui` and no longer copies `app/` or `.streamlit/`. So "one image for the API, the worker and Streamlit" becomes one image for the API and the worker; the page runs from a checkout and needs only `RAGOPS_API_URL`. Chroma stays in the image: it is the default vector store, and the smoke test and the single-container setup need it. Dropping it would need a PostgreSQL service in the smoke test. `tests/test_image_dependencies.py` guards the split.

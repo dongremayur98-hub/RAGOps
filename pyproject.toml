@@ -26,7 +26,6 @@ dependencies = [
     "python-docx>=1.2.0",
     "python-multipart>=0.0.34",
     "sqlalchemy>=2.1.10",
-    "streamlit>=1.68.0",
     "uvicorn>=0.57.0",
 ]
 
@@ -37,12 +36,17 @@ build-backend = "uv_build"
 [tool.uv]
 # Same uv series locally and in CI (setup-uv reads this). Bump together with uv_build above.
 required-version = ">=0.12.7,<0.13"
+# A plain `uv sync` installs the dev tools and the web pages; the Dockerfile opts out of "ui".
+default-groups = ["dev", "ui"]
 
 [dependency-groups]
 dev = [
     "pytest>=9.2.0",
     "ruff>=0.17.7",
 ]
+# The web pages (app/). The API image leaves this group out: Streamlit brings pandas, pyarrow
+# and more that the API never imports.
+ui = ["streamlit>=1.68.0"]
 
 [tool.pytest]
 testpaths = ["tests"]
