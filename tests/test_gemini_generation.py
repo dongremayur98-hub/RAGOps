@@ -372,3 +372,80 @@ def test_per_minute_quota_error_is_not_a_daily_limit(tmp_path):
 def test_budget_and_call_caps_are_usage_limits():
     assert issubclass(CostCapExceededError, UsageLimitError)
     assert issubclass(CallCapExceededError, UsageLimitError)
+
+
+# Finding 3 of the repo audit: a request that arrives while another is still being answered
+# must see that call against the cap, not only calls already recorded.
+def test_a_call_in_flight_counts_against_the_daily_call_cap(tmp_path):
+    provider, client, ledger, _ = make_provider(
+        tmp_path, settings=make_settings(max_llm_calls_per_day=1)
+    )
+    refused = []
+    original = client.models.generate_content
+
+    def generate_while_another_arrives(**request):
+        try:
+            provider.generate_json("second", Verdict, system_instruction="rules")
+        except CallCapExceededError as error:
+            refused.append(error)
+        return original(**request)
+
+    client.models.generate_content = generate_while_another_arrives
+
+    provider.generate_json("first", Verdict, system_instruction="rules")
+
+    assert len(refused) == 1
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 1
+
+
+def test_a_call_in_flight_counts_against_the_daily_budget(tmp_path):
+    provider, client, _, _ = make_provider(
+        tmp_path, settings=make_settings(daily_budget_usd=0.0001)
+    )
+    refused = []
+    original = client.models.generate_content
+
+    def generate_while_another_arrives(**request):
+        try:
+            provider.generate_json("second", Verdict, system_instruction="rules")
+        except CostCapExceededError as error:
+            refused.append(error)
+        return original(**request)
+
+    client.models.generate_content = generate_while_another_arrives
+
+    provider.generate_json("first", Verdict, system_instruction="rules")
+
+    assert len(refused) == 1
+
+
+# A call that fails before it is billed gives its place back.
+def test_a_failed_call_releases_its_reservation(tmp_path):
+    provider, client, ledger, _ = make_provider(
+        tmp_path, settings=make_settings(max_llm_calls_per_day=1)
+    )
+
+    def fail(**request):
+        raise RuntimeError("network down")
+
+    original = client.models.generate_content
+    client.models.generate_content = fail
+    with pytest.raises(RuntimeError):
+        provider.generate_json("first", Verdict, system_instruction="rules")
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 0
+
+    client.models.generate_content = original
+    provider.generate_json("second", Verdict, system_instruction="rules")
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 1
+
+
+# A billed call whose answer cannot be read stays in the ledger (it was paid for).
+def test_an_unreadable_answer_still_counts_as_a_call(tmp_path):
+    client = FakeClient(parsed=None, finish_reason=types.FinishReason.MAX_TOKENS)
+    provider, _, ledger, _ = make_provider(tmp_path, client=client)
+
+    with pytest.raises(UnexpectedGenerationResponseError):
+        provider.generate_json("the prompt", Verdict, system_instruction="rules")
+
+    assert ledger.calls_today(GENERATION_CALL_KIND) == 1
+    assert ledger.spent_today_usd() > 0

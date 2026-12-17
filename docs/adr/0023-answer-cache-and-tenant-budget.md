@@ -27,3 +27,6 @@ M8.3 asks for an answer cache and a per-tenant daily budget. Until now the daily
 
 ## Revisit when
 There are several API replicas (move the cache to Postgres or Redis), when the hit rate on real traffic is known, or if secure deletion must also empty memory (evict on purge).
+
+## Update: reserve before the call (repo audit, finding 3)
+The first version checked the budgets and call caps, sent the request, and recorded the usage afterwards. Requests arriving together all passed the same check, so a cap was overshot by as many calls as ran in parallel. The ledger now holds a place first: `UsageLedger.reserve` checks the limits and writes a pending row with a worst-case cost estimate in one locked step (`BEGIN IMMEDIATE`, so it also holds across processes sharing the file). `settle` swaps in the real tokens and cost; `release` removes a reservation whose call failed before it was billed. Pending rows count in spend and call counts, and one older than an hour is ignored (its process died). A limit is still "reached" when the total is at or above it, so the last call may cross it, as before. Embedding and generation calls both reserve.
