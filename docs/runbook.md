@@ -12,7 +12,7 @@ deployment. See also [monitoring.md](monitoring.md) (release gate and what to wa
 |---|---|---|
 | API | `python -m ragops.api` (the image's default) | the database, `/app/data`, the secrets below |
 | Worker | `python -m ragops.worker` | the same database **and the same `/app/data` volume** as the API |
-| Web page (optional) | `streamlit run app/streamlit_app.py` | only `RAGOPS_API_URL`; set `STREAMLIT_SERVER_ADDRESS=0.0.0.0` in a container |
+| Web page (optional) | `streamlit run app/streamlit_app.py`, from a checkout (`uv sync`); it is not in the image | only `RAGOPS_API_URL` |
 
 The API and the worker share `/app/data/files`: the API saves each upload's original there, and
 the worker reads it to ingest. They must see one disk, so run them on one machine (or move the

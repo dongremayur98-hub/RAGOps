@@ -1,4 +1,5 @@
-# RAGOps image: the API, the worker and the Streamlit page share it; the command picks one.
+# RAGOps image: the API and the worker share it; the command picks one. The Streamlit page is
+# not in it (see ADR-0020, update): run the page from a checkout, pointed at the API.
 #   docker run -p 127.0.0.1:8000:8000 --env-file .env -v ragops-data:/app/data ragops
 # Publish the port on 127.0.0.1 only: the API serves plain HTTP until TLS exists (M8.4).
 # The base image is pinned by digest (the python:3.12-slim tag on 2026-12-16), like CI's actions.
@@ -11,13 +12,11 @@ ENV UV_LINK_MODE=copy UV_COMPILE_BYTECODE=1 UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
 # Dependencies first, so editing code does not reinstall them.
 COPY pyproject.toml uv.lock .python-version ./
-RUN uv sync --locked --no-dev --no-install-project
+RUN uv sync --locked --no-dev --no-group ui --no-install-project
 COPY README.md ./
 COPY src ./src
 COPY alembic.ini ./
-COPY app ./app
-COPY .streamlit ./.streamlit
-RUN uv sync --locked --no-dev
+RUN uv sync --locked --no-dev --no-group ui
 
 FROM python:3.12-slim@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016
 # A user with no shell and no login; it owns only /app/data.
