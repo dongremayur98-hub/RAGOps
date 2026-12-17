@@ -4,7 +4,7 @@ from datetime import UTC, datetime
 
 import pytest
 
-from ragops.storage.usage_ledger import UsageLedger
+from ragops.storage.usage_ledger import LimitReached, UsageLedger
 
 
 # Builds a ledger whose clock the test controls through the returned one-item list.
@@ -89,3 +89,77 @@ def test_an_old_ledger_file_gains_the_tenant_column(tmp_path):
 
     assert ledger.spent_today_usd() == pytest.approx(0.50)  # the old row still counts
     assert ledger.spent_today_usd("tenant-a") == pytest.approx(0.10)
+
+
+# A call that has been reserved but not finished must count against the cap, so two requests
+# arriving together cannot both pass the same check (finding 3 of the repo audit).
+def test_a_reserved_call_counts_against_the_call_cap(tmp_path):
+    ledger, _ = make_ledger(tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    ledger.reserve("generation", 0.01, max_calls=1)
+    with pytest.raises(LimitReached) as refused:
+        ledger.reserve("generation", 0.01, max_calls=1)
+
+    assert refused.value.limit == "calls"
+    assert refused.value.allowed == 1
+
+
+def test_a_reserved_estimate_counts_against_the_daily_and_tenant_budgets(tmp_path):
+    ledger, _ = make_ledger(tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    ledger.reserve("generation", 0.6, tenant_id="a", daily_budget=1.0, tenant_budget=0.5)
+    with pytest.raises(LimitReached) as tenant_refused:
+        ledger.reserve("generation", 0.1, tenant_id="a", daily_budget=1.0, tenant_budget=0.5)
+    ledger.reserve("generation", 0.6, tenant_id="b", daily_budget=1.0, tenant_budget=0.5)
+    with pytest.raises(LimitReached) as daily_refused:
+        ledger.reserve("generation", 0.1, tenant_id="c", daily_budget=1.0, tenant_budget=0.5)
+
+    assert tenant_refused.value.limit == "tenant_budget"
+    assert daily_refused.value.limit == "daily_budget"
+
+
+# Settling swaps the estimate for the real numbers; releasing gives the place back.
+def test_settle_replaces_the_estimate_and_release_removes_it(tmp_path):
+    ledger, _ = make_ledger(tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    settled = ledger.reserve("generation", 0.5)
+    released = ledger.reserve("generation", 0.4)
+    assert ledger.spent_today_usd() == pytest.approx(0.9)
+
+    ledger.settle(settled, "m", 10, 5, 0.02)
+    ledger.release(released)
+
+    assert ledger.spent_today_usd() == pytest.approx(0.02)
+    assert ledger.calls_today("generation") == 1
+
+
+# A process that died between reserve and settle must not hold its place for the whole day.
+def test_an_old_reservation_stops_counting(tmp_path):
+    ledger, current_time = make_ledger(
+        tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC)
+    )
+    ledger.reserve("generation", 0.5)
+
+    current_time[0] = datetime(2026, 12, 15, 10, 1, tzinfo=UTC)
+
+    assert ledger.spent_today_usd() == 0.0
+    assert ledger.calls_today("generation") == 0
+
+
+# Many threads reserving at once: exactly the allowed number get in.
+def test_parallel_reservations_never_pass_the_cap(tmp_path):
+    from concurrent.futures import ThreadPoolExecutor
+
+    ledger, _ = make_ledger(tmp_path / "usage.sqlite3", datetime(2026, 12, 15, 9, 0, tzinfo=UTC))
+
+    def try_reserve(_):
+        try:
+            ledger.reserve("generation", 0.0, max_calls=5)
+            return True
+        except LimitReached:
+            return False
+
+    with ThreadPoolExecutor(max_workers=16) as pool:
+        results = list(pool.map(try_reserve, range(40)))
+
+    assert results.count(True) == 5

@@ -28,7 +28,7 @@ from ragops.config import ModelPrice, Settings
 from ragops.db.tenancy import current_tenant_id
 from ragops.models import Chunk
 from ragops.storage.embedding_cache import EmbeddingCache
-from ragops.storage.usage_ledger import UsageLedger
+from ragops.storage.usage_ledger import LimitReached, UsageLedger
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +47,8 @@ EXTRA_TOKENS_PER_CHUNK = 32
 # Used only if a response has no token count: about 3 characters per token, slightly more
 # tokens than English text usually has, so the estimate errs on the safe side.
 CHARACTERS_PER_TOKEN_ESTIMATE = 3
+# Tokens reserved for each picture sent with a prompt, before the real count is known.
+ESTIMATED_TOKENS_PER_IMAGE = 2000
 
 
 class UsageLimitError(RuntimeError):
@@ -311,14 +313,48 @@ class GeminiProvider:
         cap_variable: str,
         images: list[bytes] | None = None,
     ) -> GenerationResult:
-        self._check_budget()
-        calls_today = self.ledger.calls_today(kind)
-        if calls_today >= max_calls:
-            raise CallCapExceededError(
-                f"{calls_today} {kind} calls today reached the daily cap of {max_calls};"
-                f" raise {cap_variable} or wait until tomorrow (UTC)"
+        # Hold a place before sending, so parallel requests cannot all pass the same check.
+        # The estimate is the worst case: the prompt's size and the full output allowance.
+        estimated_input_tokens = (
+            len(prompt) + len(system_instruction)
+        ) // CHARACTERS_PER_TOKEN_ESTIMATE
+        estimated_input_tokens += ESTIMATED_TOKENS_PER_IMAGE * len(images or [])
+        estimated_cost = estimate_cost_usd(
+            self.settings.model_prices[model], estimated_input_tokens, max_output_tokens
+        )
+        reservation_id = self._reserve(kind, estimated_cost, max_calls, cap_variable)
+        try:
+            return self._send_generation(
+                reservation_id,
+                prompt,
+                schema,
+                system_instruction,
+                model,
+                thinking_level,
+                max_output_tokens,
+                kind,
+                images,
             )
+        except BaseException:
+            # A call that failed before it was billed gives its place back; a billed one was
+            # already settled, and release() then finds nothing to remove.
+            self.ledger.release(reservation_id)
+            raise
 
+    # Sends the reserved generation request, settles the reservation with the real usage and
+    # returns the parsed reply.
+    def _send_generation(
+        self,
+        reservation_id: int,
+        prompt: str,
+        schema: type[BaseModel],
+        system_instruction: str,
+        model: str,
+        thinking_level: str,
+        max_output_tokens: int,
+        kind: str,
+        images: list[bytes] | None,
+    ) -> GenerationResult:
         contents = prompt
         if images:
             contents = [prompt]
@@ -367,9 +403,7 @@ class GeminiProvider:
         if usage:
             output_tokens = (usage.candidates_token_count or 0) + (usage.thoughts_token_count or 0)
         cost = estimate_cost_usd(self.settings.model_prices[model], input_tokens, output_tokens)
-        self.ledger.record(
-            kind, model, input_tokens, output_tokens, cost, tenant_id=current_tenant_id()
-        )
+        self.ledger.settle(reservation_id, model, input_tokens, output_tokens, cost)
 
         if not isinstance(response.parsed, schema):
             finish_reason = "unknown"
@@ -396,8 +430,19 @@ class GeminiProvider:
     # Sends one embedding request: wait for our turn, check the budget, send, record, check.
     def _embed_texts(self, texts: list[str], kind: str) -> list[list[float]]:
         self._wait_for_turn()
-        self._check_budget()
+        estimated_tokens = self._input_tokens_estimate(texts)
+        price = self.settings.model_prices[self.settings.embedding_model]
+        reservation_id = self._reserve(kind, estimate_cost_usd(price, estimated_tokens, 0))
+        try:
+            return self._send_embeddings(reservation_id, texts, kind)
+        except BaseException:
+            self.ledger.release(reservation_id)
+            raise
 
+    # Sends the reserved embedding request and settles the reservation with the real usage.
+    def _send_embeddings(
+        self, reservation_id: int, texts: list[str], kind: str
+    ) -> list[list[float]]:
         contents = []
         for text in texts:
             # One Content per text: a plain list of strings would return one averaged vector.
@@ -424,13 +469,12 @@ class GeminiProvider:
         # Record first: the request is billed even if its answer turns out to be unusable.
         input_tokens = self._input_tokens(response, texts)
         price = self.settings.model_prices[self.settings.embedding_model]
-        self.ledger.record(
-            kind,
+        self.ledger.settle(
+            reservation_id,
             self.settings.embedding_model,
             input_tokens,
             0,
             estimate_cost_usd(price, input_tokens, 0),
-            tenant_id=current_tenant_id(),
         )
         self.next_request_allowed_at = started_at + self._seconds_between_requests(input_tokens)
 
@@ -442,26 +486,44 @@ class GeminiProvider:
         if seconds_to_wait > 0:
             self.sleep(seconds_to_wait)
 
-    # Refuses to send anything once today's estimated spend has reached the daily budget, or
-    # the current tenant's own budget (tenant_daily_budget_usd) when one is set.
-    def _check_budget(self) -> None:
+    # Holds a place in the ledger for one call, or refuses it: once today's estimated spend (and
+    # the current tenant's, when tenant_daily_budget_usd is set) has reached its budget, or
+    # when max_calls of this kind have been made. Pending calls count, so requests arriving
+    # together cannot all pass the same check. Returns the reservation's id.
+    def _reserve(
+        self,
+        kind: str,
+        estimated_cost: float,
+        max_calls: int | None = None,
+        cap_variable: str = "",
+    ) -> int:
         tenant_id = current_tenant_id()
-        tenant_budget = self.settings.tenant_daily_budget_usd
-        if tenant_id is not None and tenant_budget is not None:
-            tenant_spent = self.ledger.spent_today_usd(tenant_id)
-            if tenant_spent >= tenant_budget:
-                raise TenantBudgetExceededError(
-                    f"this tenant's estimated spend today ${tenant_spent:.4f} has reached its"
-                    f" daily budget ${tenant_budget:.2f}; raise RAGOPS_TENANT_DAILY_BUDGET_USD"
-                    " or wait until tomorrow (UTC)"
-                )
-        spent = self.ledger.spent_today_usd()
-        budget = self.settings.daily_budget_usd
-        if spent >= budget:
-            raise CostCapExceededError(
-                f"today's estimated spend ${spent:.4f} has reached the daily budget"
-                f" ${budget:.2f}; raise RAGOPS_DAILY_BUDGET_USD or wait until tomorrow (UTC)"
+        try:
+            return self.ledger.reserve(
+                kind,
+                estimated_cost,
+                tenant_id,
+                daily_budget=self.settings.daily_budget_usd,
+                tenant_budget=self.settings.tenant_daily_budget_usd,
+                max_calls=max_calls,
             )
+        except LimitReached as reached:
+            if reached.limit == "tenant_budget":
+                raise TenantBudgetExceededError(
+                    f"this tenant's estimated spend today ${reached.used:.4f} has reached its"
+                    f" daily budget ${reached.allowed:.2f}; raise RAGOPS_TENANT_DAILY_BUDGET_USD"
+                    " or wait until tomorrow (UTC)"
+                ) from None
+            if reached.limit == "daily_budget":
+                raise CostCapExceededError(
+                    f"today's estimated spend ${reached.used:.4f} has reached the daily budget"
+                    f" ${reached.allowed:.2f}; raise RAGOPS_DAILY_BUDGET_USD or wait until"
+                    " tomorrow (UTC)"
+                ) from None
+            raise CallCapExceededError(
+                f"{int(reached.used)} {kind} calls today reached the daily cap of"
+                f" {int(reached.allowed)}; raise {cap_variable} or wait until tomorrow (UTC)"
+            ) from None
 
     # The gap after a request that keeps us within both per-minute limits.
     def _seconds_between_requests(self, input_tokens: int) -> float:
@@ -475,6 +537,10 @@ class GeminiProvider:
         usage = response.usage_metadata
         if usage is not None and usage.prompt_token_count:
             return usage.prompt_token_count
+        return self._input_tokens_estimate(texts)
+
+    # A safe over-estimate of the tokens in these texts, from their length alone.
+    def _input_tokens_estimate(self, texts: list[str]) -> int:
         total_characters = 0
         for text in texts:
             total_characters += len(text)
