@@ -133,7 +133,7 @@ uv run python scripts/verify_golden_evidence.py  # check every golden quote is o
 
 [eval/datasets/golden_v0.jsonl](eval/datasets/golden_v0.jsonl) is the seed golden set: 22 questions with reference answers and evidence (file, page and an exact quote), including questions the corpus cannot answer. Evidence is recorded per page, not per chunk, so the set stays valid when chunking changes.
 
-[eval/datasets/golden_v1.jsonl](eval/datasets/golden_v1.jsonl) is the growing set. It holds every v0 item, and each item has a fixed `dev` or `test` split: tuning uses `dev`, and `test` is kept for end-of-phase decisions. `golden_v0` stays frozen as the Phase 1 baseline set. New items are drafted by the model from indexed chunks and reviewed by a person:
+[eval/datasets/golden_v1.jsonl](eval/datasets/golden_v1.jsonl) is the growing set. It holds every v0 item, and each item has a fixed `dev` or `test` split: tuning uses `dev`, and `test` is kept for end-of-phase decisions. `golden_v0` stays frozen as the Phase 1 baseline set. [golden_v2.jsonl](eval/datasets/golden_v2.jsonl) adds 26 more items (48 in all) on top of v1, each quote checked against its page; `golden_v1` stays frozen too, so existing runs stay comparable. New items are drafted by the model from indexed chunks and reviewed by a person:
 
 ```bash
 uv run python scripts/draft_candidates.py   # one generation call per sampled chunk; resumable
