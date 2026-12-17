@@ -4,4 +4,13 @@ Written by `scripts/experiment_report.py` from `eval/runs/*/summary.json`. Compa
 only within one table, and check a difference with `scripts/compare_runs.py` before
 believing it: with this many questions, a few points is often noise.
 
-No runs yet. Start with `scripts/run_eval.py --config eval/configs/...`.
+## Dataset e814643b7a3c…, split dev, 16 indexed documents
+
+| run | setup | mode | items | hit@5 | MRR | recall@5 | ctx precision | faithfulness | correctness | p50 s | p95 s | $/question |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| baseline-vector | vector, sentence-512-64 | retrieval | 12 | 0.833 | 0.598 | 0.792 | - | - | - | 0.007 | 0.228 | - |
+| bm25 | bm25, sentence-512-64 | retrieval | 12 | 0.833 | 0.715 | 0.792 | - | - | - | 0.401 | 0.624 | - |
+| hybrid-relative-0.3 | hybrid_relative, alpha 0.3, sentence-512-64 | retrieval | 12 | 0.917 | 0.739 | 0.875 | - | - | - | 0.342 | 0.451 | - |
+| hybrid-relative-0.5 | hybrid_relative, alpha 0.5, sentence-512-64 | retrieval | 12 | 0.917 | 0.765 | 0.875 | - | - | - | 0.339 | 0.473 | - |
+| hybrid-relative-0.7 | hybrid_relative, alpha 0.7, sentence-512-64 | retrieval | 12 | 0.917 | 0.718 | 0.875 | - | - | - | 0.344 | 0.459 | - |
+| hybrid-rrf | hybrid_rrf, sentence-512-64 | retrieval | 12 | 1.000 | 0.711 | 0.917 | - | - | - | 0.346 | 0.453 | - |
