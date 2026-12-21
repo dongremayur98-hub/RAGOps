@@ -3,7 +3,9 @@
 import json
 from pathlib import Path
 
+import httpx
 import pytest
+from google.genai import errors
 from pydantic import ValidationError
 
 from ragops.agents.budget import AgentBudgetExceededError
@@ -273,6 +275,45 @@ def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tm
     ]
     assert ids == ["hr-001", "hr-002"]
     assert questions == [LEAVE_TEXT, PAYROLL_TEXT, PAYROLL_TEXT]  # hr-001 was not asked again
+
+
+def overloaded_error():
+    return errors.ServerError(
+        503, {"error": {"code": 503, "message": "high demand", "status": "UNAVAILABLE"}}
+    )
+
+
+@pytest.mark.parametrize(
+    "failure, expected_name",
+    [
+        (overloaded_error(), "ServerError"),
+        (httpx.ConnectError("connection dropped"), "ConnectError"),
+    ],
+)
+def test_an_unavailable_provider_stops_the_run_cleanly_and_resume_finishes_it(
+    indexed_service, dataset, tmp_path, failure, expected_name
+):
+    real_retrieve = indexed_service.retrieve
+    questions = []
+
+    def failing_retrieve(access, question, document_ids=None, history=None):
+        questions.append(question)
+        if len(questions) == 2:
+            raise failure  # Gemini's own retries are already used up when this arrives
+        return real_retrieve(access, question, document_ids, history)
+
+    indexed_service.retrieve = failing_retrieve
+    stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
+    assert stopped.complete is False
+    assert expected_name in stopped.summary["stopped_by"]
+    assert stopped.summary["items_done"] == 1  # hr-001 was kept
+    assert (stopped.folder / "summary.json").exists()
+
+    resumed = run_evaluation(
+        config(dataset), service=indexed_service, runs_dir=tmp_path, resume_folder=stopped.folder
+    )
+    assert resumed.complete is True
+    assert resumed.summary["items_done"] == 2
 
 
 def test_resume_refuses_a_changed_config(indexed_service, dataset, tmp_path):
