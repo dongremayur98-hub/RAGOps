@@ -20,6 +20,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 import httpx
+import httpx2
 from google import genai
 from google.genai import errors, types
 from pydantic import BaseModel
@@ -79,7 +80,13 @@ class DailyQuotaExceededError(UsageLimitError):
 # Errors that mean Gemini or the network is unavailable right now (a 5xx such as "high
 # demand", or a dropped connection). They reach the caller only after the SDK's own retries
 # are used up, so waiting and trying again later is the right response, not a code change.
-PROVIDER_UNAVAILABLE_ERRORS = (errors.ServerError, httpx.TransportError)
+# google-genai sends its requests with httpx2 (a hard dependency of it), whose errors are a
+# separate class tree from httpx's, so both are listed.
+PROVIDER_UNAVAILABLE_ERRORS = (
+    errors.ServerError,
+    httpx.TransportError,
+    httpx2.TransportError,
+)
 
 
 class UnexpectedEmbeddingResponseError(RuntimeError):

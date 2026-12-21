@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 
 import httpx
+import httpx2
 import pytest
 from google.genai import errors
 from pydantic import ValidationError
@@ -263,6 +264,7 @@ def test_a_cap_stops_the_run_and_resume_finishes_it(indexed_service, dataset, tm
     stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
     assert stopped.complete is False
     assert "CallCapExceededError" in stopped.summary["stopped_by"]
+    assert stopped.summary["stopped_by"].startswith("hr-002 (retrieve): ")
     assert stopped.summary["items_done"] == 1
 
     resumed = run_evaluation(
@@ -288,6 +290,8 @@ def overloaded_error():
     [
         (overloaded_error(), "ServerError"),
         (httpx.ConnectError("connection dropped"), "ConnectError"),
+        # google-genai's own HTTP client is httpx2, whose errors are a separate class tree
+        (httpx2.ReadTimeout("The read operation timed out"), "ReadTimeout"),
     ],
 )
 def test_an_unavailable_provider_stops_the_run_cleanly_and_resume_finishes_it(
@@ -306,6 +310,7 @@ def test_an_unavailable_provider_stops_the_run_cleanly_and_resume_finishes_it(
     stopped = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
     assert stopped.complete is False
     assert expected_name in stopped.summary["stopped_by"]
+    assert stopped.summary["stopped_by"].startswith("hr-002 (retrieve): ")  # item and stage
     assert stopped.summary["items_done"] == 1  # hr-001 was kept
     assert (stopped.folder / "summary.json").exists()
 
@@ -314,6 +319,36 @@ def test_an_unavailable_provider_stops_the_run_cleanly_and_resume_finishes_it(
     )
     assert resumed.complete is True
     assert resumed.summary["items_done"] == 2
+
+
+def test_the_stop_reason_names_the_answer_stage(indexed_service, dataset, tmp_path):
+    def unavailable(access, question, document_ids=None, history=None, **kwargs):
+        raise overloaded_error()
+
+    indexed_service.ask_with_details = unavailable
+    stopped = run_evaluation(
+        config(dataset, mode="answers"), service=indexed_service, runs_dir=tmp_path
+    )
+
+    assert stopped.complete is False
+    assert stopped.summary["stopped_by"].startswith("hr-001 (answer): ServerError")
+
+
+def test_the_stop_reason_names_the_judge_stage(indexed_service, dataset, tmp_path):
+    def unavailable_judge(prompt, schema, *, system_instruction):
+        raise overloaded_error()
+
+    stopped = run_evaluation(
+        config(dataset, mode="judged"),
+        service=indexed_service,
+        runs_dir=tmp_path,
+        judge_json=unavailable_judge,
+        judge_cache=JudgeCache(tmp_path / "judge_cache.sqlite3"),
+    )
+
+    assert stopped.complete is False
+    assert stopped.summary["stopped_by"].startswith("hr-001 (judge): ServerError")
+    assert stopped.summary["items_done"] == 0
 
 
 def test_resume_refuses_a_changed_config(indexed_service, dataset, tmp_path):

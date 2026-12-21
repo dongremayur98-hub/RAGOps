@@ -23,6 +23,7 @@ import platform
 import subprocess
 import time
 import tomllib
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError, version
@@ -202,6 +203,19 @@ def _budget_failure(error: AgentBudgetExceededError) -> Answer:
     )
 
 
+# Marks an error with the stage of the item it came from, so a stopped run can say where it
+# stopped. The error itself is re-raised unchanged. Stages: "retrieve" (retrieval mode),
+# "answer" (the question's embedding, retrieval and the answer call together) and "judge".
+@contextmanager
+def _stage(name: str):
+    try:
+        yield
+    except Exception as error:
+        if not hasattr(error, "evaluation_stage"):
+            error.evaluation_stage = name
+        raise
+
+
 # Evaluates one item and returns its row. Raises UsageLimitError when a cap or quota stops it.
 def evaluate_item(
     service: RagService,
@@ -214,14 +228,16 @@ def evaluate_item(
     row = {"id": item.id, "type": item.type, "split": item.split, "answerable": item.answerable}
     answer = None
     if mode == "retrieval":
-        retrieved, stage_seconds = service.retrieve(
-            operator_access(), item.question, history=item.history or None
-        )
-    else:
-        try:
-            answer, retrieved, stage_seconds = service.ask_with_details(
+        with _stage("retrieve"):
+            retrieved, stage_seconds = service.retrieve(
                 operator_access(), item.question, history=item.history or None
             )
+    else:
+        try:
+            with _stage("answer"):
+                answer, retrieved, stage_seconds = service.ask_with_details(
+                    operator_access(), item.question, history=item.history or None
+                )
         except AgentBudgetExceededError as error:
             answer, retrieved, stage_seconds = _budget_failure(error), [], {}
             row["budget_exceeded"] = error.limit
@@ -275,9 +291,10 @@ def evaluate_item(
     if mode == "judged" and answer is not None and answer.answer_found:
         started = time.perf_counter()
         try:
-            judgement, cached = _judge(
-                item, answer, judge_json, judge_cache, service.settings.judge_model
-            )
+            with _stage("judge"):
+                judgement, cached = _judge(
+                    item, answer, judge_json, judge_cache, service.settings.judge_model
+                )
             row["judgement"] = judgement.model_dump()
             row["judge_cached"] = cached
         except JudgeOutputError as error:  # a broken verdict is recorded, never scored
@@ -443,8 +460,9 @@ def run_evaluation(
             except (UsageLimitError, *PROVIDER_UNAVAILABLE_ERRORS) as error:
                 # A cap, the daily quota, or Gemini being unavailable after its retries: keep
                 # what is done, write the summary and let --resume continue later.
-                stopped_by = f"{type(error).__name__}: {error}"
-                log(f"stopped at {item.id}: {stopped_by}")
+                stage = getattr(error, "evaluation_stage", "unknown")
+                stopped_by = f"{item.id} ({stage}): {type(error).__name__}: {error}"
+                log(f"stopped at {stopped_by}")
                 break
             items_file.write(json.dumps(row, ensure_ascii=False) + "\n")
             items_file.flush()  # on disk now, so a crash keeps this item
