@@ -14,6 +14,8 @@ believing it: with this many questions, a few points is often noise.
 | hybrid-relative-0.5 | hybrid_relative, alpha 0.5, sentence-512-64 | retrieval | 12 | 0.917 | 0.765 | 0.875 | - | - | - | 0.339 | 0.473 | - |
 | hybrid-relative-0.7 | hybrid_relative, alpha 0.7, sentence-512-64 | retrieval | 12 | 0.917 | 0.718 | 0.875 | - | - | - | 0.344 | 0.459 | - |
 | hybrid-rrf | hybrid_rrf, sentence-512-64 | retrieval | 12 | 1.000 | 0.711 | 0.917 | - | - | - | 0.346 | 0.453 | - |
+| baseline-judged (incomplete) | vector, sentence-512-64 | judged | 4 | 1.000 | 0.467 | 1.000 | 0.167 | 1.000 | 1.000 | 83.985 | 210.968 | 0.00696 |
+| chunk-1024-128 | vector, sentence-1024-128 | retrieval | 12 | 0.833 | 0.697 | 0.750 | - | - | - | 0.009 | 0.199 | - |
 
 ## Dataset e814643b7a3c…, split test, 16 indexed documents
 

@@ -76,6 +76,12 @@ class DailyQuotaExceededError(UsageLimitError):
     """
 
 
+# Errors that mean Gemini or the network is unavailable right now (a 5xx such as "high
+# demand", or a dropped connection). They reach the caller only after the SDK's own retries
+# are used up, so waiting and trying again later is the right response, not a code change.
+PROVIDER_UNAVAILABLE_ERRORS = (errors.ServerError, httpx.TransportError)
+
+
 class UnexpectedEmbeddingResponseError(RuntimeError):
     """Gemini returned the wrong number of vectors, or vectors of the wrong size."""
 
@@ -390,7 +396,7 @@ class GeminiProvider:
                     self._log_fallback(model_name, models_to_try[position + 1], error)
                     continue
                 raise _daily_quota_error(error, model_name) from error
-            except (errors.ServerError, httpx.TransportError) as error:
+            except PROVIDER_UNAVAILABLE_ERRORS as error:
                 if has_fallback_left:
                     self._log_fallback(model_name, models_to_try[position + 1], error)
                     continue

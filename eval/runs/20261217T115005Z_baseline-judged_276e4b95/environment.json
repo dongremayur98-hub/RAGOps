@@ -1,0 +1,13 @@
+{
+  "git_commit": "8b130207d2d7f40854a1d209dc477d70a70db39a",
+  "git_dirty": true,
+  "python": "3.12.13",
+  "packages": {
+    "chromadb": "1.5.9",
+    "google-genai": "3.9.0",
+    "llama-index-core": "0.14.26",
+    "llama-index-retrievers-bm25": "0.9.0",
+    "pymupdf": "2.2",
+    "pydantic": "2.14.4"
+  }
+}

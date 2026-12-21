@@ -52,7 +52,7 @@ from ragops.evaluation.retrieval_metrics import (
 from ragops.evaluation.runs import describe_run, indexed_filenames
 from ragops.generation.prompts import source_id
 from ragops.models import Answer
-from ragops.providers.gemini import UsageLimitError
+from ragops.providers.gemini import PROVIDER_UNAVAILABLE_ERRORS, UsageLimitError
 from ragops.service import RagService
 
 # Settings an experiment may not change: secrets and where the data lives. They stay in the
@@ -440,7 +440,9 @@ def run_evaluation(
                 continue
             try:
                 row = evaluate_item(service, item, config.mode, indexed, judge_json, judge_cache)
-            except UsageLimitError as error:
+            except (UsageLimitError, *PROVIDER_UNAVAILABLE_ERRORS) as error:
+                # A cap, the daily quota, or Gemini being unavailable after its retries: keep
+                # what is done, write the summary and let --resume continue later.
                 stopped_by = f"{type(error).__name__}: {error}"
                 log(f"stopped at {item.id}: {stopped_by}")
                 break
