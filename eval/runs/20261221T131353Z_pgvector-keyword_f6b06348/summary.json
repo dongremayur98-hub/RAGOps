@@ -1,0 +1,127 @@
+{
+  "run_id": "20261221T131353Z_pgvector-keyword_f6b06348",
+  "dataset": "eval/datasets/golden_v1.jsonl",
+  "dataset_sha256": "e814643b7a3cd44efe9583be92dd32d9a4028a232d37fe21be704403dba27cec",
+  "collection": "chunks__gemini-embedding-2__768__sentence-512-64",
+  "vector_store": "pgvector",
+  "indexed_documents": [
+    "dol-fmla-employee-guide.pdf",
+    "dol-fmla-employer-guide.pdf",
+    "dol-fmla-military-family-leave-guide.pdf",
+    "ftc-data-breach-response.pdf",
+    "ftc-protecting-personal-information.pdf",
+    "ftc-start-with-security.pdf",
+    "gao-b-106190-dod-audit-findings.pdf",
+    "gao-b-115398-legislative-reorganization-act.pdf",
+    "gao-financial-report-fy2025-executive-summary.pdf",
+    "irs-p15-2026.pdf",
+    "irs-p15b-2026.pdf",
+    "irs-p15t-2026.pdf",
+    "irs-p463-2025.pdf",
+    "opm-leave-handbook-childbirth-adoption-foster-care-2025.pdf",
+    "opm-telework-remote-work-guide-2025.pdf",
+    "us-constitution.pdf"
+  ],
+  "embedding_model": "gemini-embedding-2",
+  "embedding_dimensions": 768,
+  "chunk_size_tokens": 512,
+  "chunk_overlap_tokens": 64,
+  "retrieval_strategy": "bm25",
+  "retrieval_top_k": 10,
+  "fusion_candidates": 30,
+  "rrf_k": 60,
+  "fusion_alpha": 0.5,
+  "chunker": "sentence",
+  "query_transform": "none",
+  "multi_query_count": 3,
+  "follow_up_rewriting": true,
+  "context_expansion": "none",
+  "reranker": "none",
+  "rerank_model": null,
+  "rerank_candidates": null,
+  "name": "pgvector-keyword",
+  "config_hash": "f6b06348",
+  "mode": "retrieval",
+  "split": "dev",
+  "items_selected": 12,
+  "complete": true,
+  "stopped_by": null,
+  "items_done": 12,
+  "items_with_evidence_not_indexed": 0,
+  "retrieval": {
+    "overall": {
+      "hit@1": 0.3333,
+      "hit@3": 0.75,
+      "hit@5": 0.9167,
+      "hit@10": 1.0,
+      "recall@5": 0.8333,
+      "recall@10": 1.0,
+      "mrr": 0.5611,
+      "items": 12
+    },
+    "by_type": {
+      "factoid": {
+        "hit@1": 0.0,
+        "hit@3": 0.25,
+        "hit@5": 0.75,
+        "hit@10": 1.0,
+        "recall@5": 0.75,
+        "recall@10": 1.0,
+        "mrr": 0.225,
+        "items": 4
+      },
+      "multi-document": {
+        "hit@1": 0.0,
+        "hit@3": 1.0,
+        "hit@5": 1.0,
+        "hit@10": 1.0,
+        "recall@5": 0.5,
+        "recall@10": 1.0,
+        "mrr": 0.5,
+        "items": 1
+      },
+      "multi-page": {
+        "hit@1": 0.0,
+        "hit@3": 1.0,
+        "hit@5": 1.0,
+        "hit@10": 1.0,
+        "recall@5": 0.5,
+        "recall@10": 1.0,
+        "mrr": 0.3333,
+        "items": 1
+      },
+      "numeric": {
+        "hit@1": 0.3333,
+        "hit@3": 1.0,
+        "hit@5": 1.0,
+        "hit@10": 1.0,
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 0.6667,
+        "items": 3
+      },
+      "table": {
+        "hit@1": 1.0,
+        "hit@3": 1.0,
+        "hit@5": 1.0,
+        "hit@10": 1.0,
+        "recall@5": 1.0,
+        "recall@10": 1.0,
+        "mrr": 1.0,
+        "items": 3
+      }
+    }
+  },
+  "seconds_p50": {
+    "embed_query": 0.0007,
+    "keyword_search": 0.0109,
+    "similarity_lookup": 0.0066,
+    "total": 0.0184
+  },
+  "seconds_p95": {
+    "embed_query": 0.0013,
+    "keyword_search": 0.0725,
+    "similarity_lookup": 0.011,
+    "total": 0.0843
+  }
+}

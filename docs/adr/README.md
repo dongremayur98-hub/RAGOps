@@ -29,6 +29,7 @@ Each ADR records one important decision: the context, what we chose, what we rej
 | [0023](0023-answer-cache-and-tenant-budget.md) | An exact-match answer cache (off by default) and a per-tenant daily budget | Accepted |
 | [0024](0024-chat-timeouts-and-fallback-model.md) | Shorter limits for chat calls, an optional fallback model, and a load test | Accepted |
 | [0025](0025-release-gate-on-summaries.md) | A release gate that reads committed run summaries, run by hand | Accepted |
+| [0030](0030-pgvector-parity-and-full-text-search.md) | pgvector matches Chroma; PostgreSQL full-text search replaces BM25 under hybrid search | Accepted |
 | [0029](0029-default-retrieval-hybrid-rrf.md) | Default retrieval strategy: hybrid search fused with reciprocal rank fusion | Accepted |
 | [0028](0028-agent-clarification-and-checkpoints.md) | Asking one clarifying question: `interrupt()` before any retrieval, with a text-free checkpoint | Accepted |
 | [0027](0027-agent-budgets.md) | One question's budget for the agent: soft stop, hard cap, recursion limit | Accepted |

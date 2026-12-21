@@ -116,6 +116,17 @@ class VectorIndex:
         found = self.collection.get(include=["documents", "metadatas"])
         return self._chunks_from(found)
 
+    # Every chunk with the vector Chroma stores for it, in the same order. For copying a
+    # collection into another store without embedding anything again (see
+    # storage/chroma_to_pgvector.py). Vectors come back as plain lists of floats.
+    def all_chunks_with_vectors(self) -> list[tuple[Chunk, list[float]]]:
+        found = self.collection.get(include=["documents", "metadatas", "embeddings"])
+        chunks = self._chunks_from(found)
+        pairs = []
+        for chunk, vector in zip(chunks, found["embeddings"], strict=True):
+            pairs.append((chunk, [float(value) for value in vector]))
+        return pairs
+
     # Turns a Chroma get() result into Chunk objects.
     def _chunks_from(self, found) -> list[Chunk]:
         chunks = []

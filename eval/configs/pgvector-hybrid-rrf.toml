@@ -1,0 +1,15 @@
+# M4.2 parity, third run: reciprocal rank fusion (hybrid-rrf.toml) with chunks in PostgreSQL +
+# pgvector, so the keyword half is full-text search (ts_rank) instead of BM25. Same setup needs
+# as pgvector-parity.toml. Compare with hybrid-rrf: the default strategy must not get worse
+# when the store changes (Hit@5 within 2 points).
+name = "pgvector-hybrid-rrf"
+description = "M4.2: reciprocal rank fusion on pgvector, compared with hybrid-rrf on Chroma and BM25."
+dataset = "eval/datasets/golden_v1.jsonl"
+split = "dev"
+mode = "retrieval"
+
+[settings]
+vector_store = "pgvector"
+retrieval_strategy = "hybrid_rrf"
+retrieval_top_k = 10  # hit@10 needs 10 results
+fusion_candidates = 30
