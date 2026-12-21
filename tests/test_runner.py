@@ -351,6 +351,47 @@ def test_the_stop_reason_names_the_judge_stage(indexed_service, dataset, tmp_pat
     assert stopped.summary["items_done"] == 0
 
 
+def test_resume_after_a_judge_failure_does_not_ask_the_model_again(
+    indexed_service, dataset, tmp_path
+):
+    real_ask = indexed_service.ask_with_details
+    asked = []
+
+    def counting_ask(access, question, document_ids=None, history=None, **kwargs):
+        asked.append(question)
+        return real_ask(access, question, document_ids, history, **kwargs)
+
+    indexed_service.ask_with_details = counting_ask
+    judge = FakeJudge()
+    cache = JudgeCache(tmp_path / "judge_cache.sqlite3")
+
+    def unavailable_judge(prompt, schema, *, system_instruction):
+        raise overloaded_error()
+
+    stopped = run_evaluation(
+        config(dataset, mode="judged"),
+        service=indexed_service,
+        runs_dir=tmp_path,
+        judge_json=unavailable_judge,
+        judge_cache=cache,
+    )
+    assert stopped.complete is False
+    assert asked == [LEAVE_TEXT]  # hr-001 was answered, then its judge call failed
+
+    resumed = run_evaluation(
+        config(dataset, mode="judged"),
+        service=indexed_service,
+        runs_dir=tmp_path,
+        resume_folder=stopped.folder,
+        judge_json=judge.judge_json,
+        judge_cache=cache,
+    )
+
+    assert resumed.complete is True
+    assert asked == [LEAVE_TEXT, PAYROLL_TEXT, "What is the dress code?"]  # no repeat of hr-001
+    assert resumed.summary["judges"]["judged"] == 2
+
+
 def test_resume_refuses_a_changed_config(indexed_service, dataset, tmp_path):
     first = run_evaluation(config(dataset), service=indexed_service, runs_dir=tmp_path)
     indexed_service.settings = indexed_service.settings.model_copy(update={"retrieval_top_k": 3})

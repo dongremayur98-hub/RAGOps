@@ -42,6 +42,7 @@ from ragops.evaluation.answer_judges import (
     judge_answer,
 )
 from ragops.evaluation.answer_metrics import answer_metrics, citations_are_valid, context_metrics
+from ragops.evaluation.answer_store import AnswerStore
 from ragops.evaluation.golden import GoldenItem, load_golden_items
 from ragops.evaluation.judge_cache import JudgeCache, judge_cache_key
 from ragops.evaluation.retrieval_metrics import (
@@ -224,6 +225,7 @@ def evaluate_item(
     indexed: set[str],
     judge_json=None,
     judge_cache: JudgeCache | None = None,
+    answer_store: AnswerStore | None = None,
 ) -> dict:
     row = {"id": item.id, "type": item.type, "split": item.split, "answerable": item.answerable}
     answer = None
@@ -234,10 +236,17 @@ def evaluate_item(
             )
     else:
         try:
-            with _stage("answer"):
-                answer, retrieved, stage_seconds = service.ask_with_details(
-                    operator_access(), item.question, history=item.history or None
-                )
+            # A resumed run reuses an answer it already paid for (its judge call had failed).
+            saved = answer_store.get(item.id, item.question) if answer_store else None
+            if saved is not None:
+                answer, retrieved, stage_seconds = saved
+            else:
+                with _stage("answer"):
+                    answer, retrieved, stage_seconds = service.ask_with_details(
+                        operator_access(), item.question, history=item.history or None
+                    )
+                if answer_store is not None:
+                    answer_store.put(item.id, item.question, (answer, retrieved, stage_seconds))
         except AgentBudgetExceededError as error:
             answer, retrieved, stage_seconds = _budget_failure(error), [], {}
             row["budget_exceeded"] = error.limit
@@ -446,6 +455,9 @@ def run_evaluation(
     if config.mode == "retrieval":
         items = [item for item in items if item.answerable]
     items_path = folder / "items.jsonl"
+    # Only a judged item has a paid step after the answer that can fail, so only judged runs
+    # keep answers for --resume.
+    answer_store = AnswerStore(folder / "answers.jsonl") if config.mode == "judged" else None
     rows = read_rows(items_path)
     done_ids = {row["id"] for row in rows}
     indexed = indexed_filenames(service)
@@ -456,7 +468,9 @@ def run_evaluation(
             if item.id in done_ids:
                 continue
             try:
-                row = evaluate_item(service, item, config.mode, indexed, judge_json, judge_cache)
+                row = evaluate_item(
+                    service, item, config.mode, indexed, judge_json, judge_cache, answer_store
+                )
             except (UsageLimitError, *PROVIDER_UNAVAILABLE_ERRORS) as error:
                 # A cap, the daily quota, or Gemini being unavailable after its retries: keep
                 # what is done, write the summary and let --resume continue later.
