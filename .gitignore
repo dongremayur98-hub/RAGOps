@@ -228,6 +228,7 @@ data/
 .chroma/
 # Per-question eval results can quote document text; only run summaries are committed.
 eval/runs/*/items.jsonl
+eval/runs/*/answers.jsonl
 # Drafted golden candidates hold whole chunk texts; approved items go to golden_v1.jsonl.
 eval/datasets/candidates/
 
