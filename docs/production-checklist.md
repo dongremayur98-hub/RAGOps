@@ -8,7 +8,7 @@ when the evidence (a committed run, a test, a doc) exists.
 - [ ] `uv run pytest -m "not live"` and `ruff check .` pass on `main`.
 - [ ] Owner reviews `golden_v2.jsonl` (26 new items) and `golden_multihop_v1.jsonl` (9 items) in `app/review_app.py`.
 - [ ] `verify_golden_evidence.py` passes on every dataset.
-- [ ] Owner writes 3-5 chart questions for the figure subset (M6.3).
+- [ ] Owner reviews the 5 drafted chart questions in `golden_figures_v1.jsonl` (M6.3), then a config points at them.
 - [ ] Decide deployment platform, managed PostgreSQL, TLS, secrets store, backup schedule (M8.4).
 
 ## 2. Evaluation baseline (needs Gemini quota)
