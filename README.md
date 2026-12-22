@@ -154,6 +154,7 @@ Each phase ends with working software, passing tests and measured results. There
   - M8.2: Langfuse Cloud export with an allowlist and masking, off unless keys are set ([ADR-0021](docs/adr/0021-langfuse-export-allowlist.md)), and thumbs up or down on answers, sent to Langfuse as a score ([ADR-0022](docs/adr/0022-answer-feedback.md))
   - M8.3: an exact-match answer cache and a per-tenant daily budget ([ADR-0023](docs/adr/0023-answer-cache-and-tenant-budget.md)), and shorter chat timeouts, an optional fallback model and a load test ([ADR-0024](docs/adr/0024-chat-timeouts-and-fallback-model.md))
   - M8.4 (platform-independent part): a CI-tested backup restore check, release image publishing and the [runbook](docs/runbook.md) ([ADR-0026](docs/adr/0026-portable-operations.md))
+  - M8.4 (Fly.io part, written from the documentation and not yet deployed): `fly.toml`, a one-machine launcher for the API and the worker and the [deploy guide](docs/deploy-fly.md) ([ADR-0031](docs/adr/0031-fly-io-deployment.md))
   - M8.5: a manual release gate on committed run summaries and a release and [monitoring](docs/monitoring.md) checklist ([ADR-0025](docs/adr/0025-release-gate-on-summaries.md))
 
 </details>

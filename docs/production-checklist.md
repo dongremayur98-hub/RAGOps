@@ -9,7 +9,7 @@ when the evidence (a committed run, a test, a doc) exists.
 - [ ] Owner reviews `golden_v2.jsonl` (26 new items) and `golden_multihop_v1.jsonl` (9 items) in `app/review_app.py`.
 - [ ] `verify_golden_evidence.py` passes on every dataset.
 - [ ] Owner reviews the 5 drafted chart questions in `golden_figures_v1.jsonl` (M6.3), then a config points at them.
-- [ ] Decide deployment platform, managed PostgreSQL, TLS, secrets store, backup schedule (M8.4).
+- [x] Decide deployment platform, managed PostgreSQL, TLS, secrets store, backup schedule (M8.4): Fly.io, Managed Postgres, Fly's TLS and secrets, platform backups (ADR-0031). Still to accept: the 24-hour recovery target.
 
 ## 2. Evaluation baseline (needs Gemini quota)
 
@@ -62,6 +62,7 @@ when the evidence (a committed run, a test, a doc) exists.
 
 ## 9. Deploy
 
+- [ ] Work through [deploy-fly.md](deploy-fly.md), including every "check" step (the app role under row-level security first).
 - [ ] Image published (`vX.Y.Z` tag, `image.yml`) and smoke-tested.
 - [ ] TLS in front of API and UI; secrets in a store, not `.env`; `RAGOPS_JWT_SECRET` set.
 - [ ] Backups scheduled, with one restore drill done.

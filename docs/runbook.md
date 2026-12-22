@@ -1,7 +1,7 @@
 # RAGOps runbook
 
 How to run RAGOps in production and what to do when it misbehaves. The platform-independent
-parts are written; the parts marked **[platform]** wait for the deployment choice (M8.4).
+parts are written; the parts marked **[platform]** are filled in for Fly.io in [deploy-fly.md](deploy-fly.md) (ADR-0031), which has not been run yet.
 Commands marked **(not yet run)** are taken from the code and have not been run on a real
 deployment. See also [monitoring.md](monitoring.md) (release gate and what to watch) and
 [ADR-0026](adr/0026-portable-operations.md).
@@ -75,8 +75,7 @@ check on every change (`tests/test_service_pgvector.py`). Run it against product
 migration and before every release. A dump file holds **all document text**: store it encrypted,
 and delete test copies.
 
-**[platform]** the backup schedule, where dumps are stored, how long they are kept, and the
-recovery targets (how much data may be lost, how long recovery may take) are decided with the platform.
+**[platform]** On Fly.io: a daily Managed Postgres backup (retention depends on the plan; the Developer plan keeps one day), daily volume snapshots kept 14 days, and an encrypted `pg_dump` copy off Fly. Proposed targets: lose at most 24 hours, recover within a few hours (the owner has not accepted them yet). Details and the restore drill are in [deploy-fly.md](deploy-fly.md).
 
 ## Restore (a real incident)
 
@@ -93,7 +92,7 @@ recovery targets (how much data may be lost, how long recovery may take) are dec
 - Releases are tags `vX.Y.Z`; `image.yml` publishes `ghcr.io/<owner>/<repo>:vX.Y.Z` after a smoke
   test. Run the release gate first ([monitoring.md](monitoring.md)). There is no `latest` tag.
 - Deploy: take a backup, run `alembic upgrade head` as the owner, re-run the app-role statements,
-  then start the new image. **[platform]** how the new image is rolled out.
+  then start the new image. **[platform]** on Fly: `fly deploy --image ghcr.io/<owner>/<repo>:vX.Y.Z` ([deploy-fly.md](deploy-fly.md)); it restarts the one machine, a short outage.
 - Roll back by redeploying the previous tag. A migration is not undone with the image, so keep
   each migration compatible with the previous release's code (my rule, not yet tested), and use
   the backup if a migration must be reversed.
@@ -113,7 +112,8 @@ recovery targets (how much data may be lost, how long recovery may take) are dec
 
 ## Not decided yet
 
-The platform, the managed PostgreSQL, TLS and domain, secret storage on that platform, the
-backup schedule, recovery targets, and who is on call. M8.4 is not complete until a deployed,
-authenticated URL exists, a restore from its own backup has been checked, the budget cap has
-visibly stopped spend, and the deployed configuration's evaluation run is recorded.
+The platform is Fly.io ([ADR-0031](adr/0031-fly-io-deployment.md)). Still open: the domain, who is on call, and the owner's
+acceptance of the recovery targets. M8.4 is not complete until a deployed, authenticated URL
+exists, a restore from its own backup has been checked, the budget cap has visibly stopped
+spend, and the deployed configuration's evaluation run is recorded. The "check" items of
+[deploy-fly.md](deploy-fly.md) are the parts of the Fly setup that nobody has run.
