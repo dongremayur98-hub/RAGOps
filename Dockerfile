@@ -24,6 +24,8 @@ RUN useradd --system --uid 10001 --home-dir /app --shell /usr/sbin/nologin ragop
     && mkdir -p /app/data && chown ragops /app/data
 WORKDIR /app
 COPY --from=build /app /app
+# The one-machine launcher for platforms with one disk per machine (ADR-0031).
+COPY scripts/run_api_and_worker.sh /app/scripts/run_api_and_worker.sh
 ENV PATH="/app/.venv/bin:$PATH" \
     PYTHONUNBUFFERED=1 \
     RAGOPS_API_HOST=0.0.0.0

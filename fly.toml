@@ -1,0 +1,60 @@
+# Fly.io deployment (M8.4, ADR-0031). Steps and what is still unverified: docs/deploy-fly.md.
+# Deploy a published, smoke-tested image by tag (there is no [build] section on purpose):
+#   fly deploy --image ghcr.io/<owner>/<repo>:vX.Y.Z
+# Secrets (the Gemini key, the JWT secret, the database URL) never go here: `fly secrets set`.
+
+# Replace with your own app name (Fly app names are global) and a region near your users.
+app = "ragops-REPLACE-ME"
+primary_region = "iad"
+# Time for the worker to finish the job it is on after SIGTERM (a lease expires and retries it
+# otherwise, so this is a courtesy, not a guarantee).
+kill_timeout = 30
+
+# One process group, so one machine: the API and the worker share the volume (see the script).
+[processes]
+  app = "/app/scripts/run_api_and_worker.sh"
+
+# Not secret. The budgets are what stops a runaway bill, so they are set here on purpose.
+[env]
+  RAGOPS_VECTOR_STORE = "pgvector"
+  RAGOPS_API_HOST = "0.0.0.0"
+  RAGOPS_DAILY_BUDGET_USD = "1.00"
+  RAGOPS_TENANT_DAILY_BUDGET_USD = "0.25"
+  RAGOPS_MAX_LLM_CALLS_PER_DAY = "200"
+
+# The originals, page images, usage ledger and embedding cache (the runbook's backup table).
+# One volume attaches to one machine, so there is exactly one machine and one replica: the
+# rate limiters also live in the API process (ADR-0015).
+[mounts]
+  source = "ragops_data"
+  destination = "/app/data"
+  processes = ["app"]
+  snapshot_retention = 14
+
+[http_service]
+  internal_port = 8000
+  force_https = true
+  # Never stop the machine: the worker must keep running between requests.
+  auto_stop_machines = "off"
+  auto_start_machines = true
+  min_machines_running = 1
+  processes = ["app"]
+
+  [http_service.concurrency]
+    type = "requests"
+    soft_limit = 25
+    hard_limit = 50
+
+  # Liveness only. /ready (database reachable, schema current) is for you to look at: failing
+  # it would restart a healthy API whenever the database blips.
+  [[http_service.checks]]
+    interval = "30s"
+    timeout = "5s"
+    grace_period = "30s"
+    method = "GET"
+    path = "/health"
+
+[[vm]]
+  size = "shared-cpu-1x"
+  memory = "2gb"
+  processes = ["app"]
