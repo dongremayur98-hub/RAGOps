@@ -1,0 +1,14 @@
+# Figure subset, text chunks only: the baseline that figures-subset.toml must beat (M6.3).
+# The 5 chart questions of golden_figures_v1.jsonl (drafted, not yet reviewed by the owner):
+# too few to tune on, so this decides only whether RAGOPS_DESCRIBE_FIGURES goes on.
+# Retrieval only: 5 query embeddings (cached after, shared with figures-subset.toml).
+name = "figures-subset-text-only"
+description = "Figure subset, text chunks only (the default collection)."
+dataset = "eval/datasets/golden_figures_v1.jsonl"
+split = "all"
+mode = "retrieval"
+
+[settings]
+retrieval_strategy = "vector"
+retrieval_top_k = 10
+fusion_candidates = 30
